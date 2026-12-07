@@ -12,6 +12,7 @@ import ru.nsu.klochikhina.raft.dto.AppendEntries;
 import ru.nsu.klochikhina.raft.dto.AppendEntriesResponse;
 import ru.nsu.klochikhina.raft.dto.RequestVote;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 
 import java.net.SocketTimeoutException;
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
+import static ru.nsu.klochikhina.raft.support.RaftTestFixture.put;
 import static ru.nsu.klochikhina.raft.support.RaftTestFixture.node;
 
 class NetworkServiceTests {
@@ -37,7 +39,7 @@ class NetworkServiceTests {
 
     private void setUpCluster(int size) {
         node = node(size);
-        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 2, "B")));
+        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 2, put("B"))));
         node.getCurrentTerm().set(2);
         node.becomeCandidate();
         RestClient.Builder builder = RestClient.builder();
@@ -58,12 +60,13 @@ class NetworkServiceTests {
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                 .andExpect(content().json("""
                         {"term":3,"leaderId":1,"prevLogIndex":1,"prevLogTerm":1,
-                         "entries":[{"index":2,"term":2,"command":"B"}],"leaderCommit":1}
+                         "entries":[{"index":2,"term":2,"command":{"type":"put","key":"key","value":"B"}}],
+                         "leaderCommit":1}
                         """))
                 .andRespond(withSuccess("{\"success\":true,\"term\":3}", MediaType.APPLICATION_JSON));
 
         AppendEntriesResponse response = service.sendAppendEntries(node.getClusterProperties().getNodes().get(1),
-                new AppendEntries(3, 1, 1, 1, List.of(new LogEntry(2, 2, "B")), 1)).get(5, TimeUnit.SECONDS);
+                new AppendEntries(3, 1, 1, 1, List.of(new LogEntry(2, 2, put("B"))), 1)).get(5, TimeUnit.SECONDS);
 
         assertEquals(new AppendEntriesResponse(true, 3), response);
         assertEquals(NodeStatus.CANDIDATE, node.getStatus());
@@ -95,6 +98,7 @@ class NetworkServiceTests {
         service.sendRequestVote(voteRequest).get(5, TimeUnit.SECONDS);
 
         assertEquals(NodeStatus.LEADER, node.getStatus());
+        assertEquals(new LogEntry(3, 3, new NoOp()), node.getLogEntries().getLast());
         assertEquals(3, node.getNextIndex().get(2));
         assertEquals(0, node.getMatchIndex().get(2));
     }

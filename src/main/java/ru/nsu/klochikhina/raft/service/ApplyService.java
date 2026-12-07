@@ -7,6 +7,7 @@ import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.CommandResult;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.statemachine.StateMachine;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +26,7 @@ public class ApplyService {
             while (raftNode.getLastApplied() < raftNode.getCommitIndex()) {
                 int index = raftNode.getLastApplied() + 1;
                 LogEntry entry = raftNode.getLogEntries().get(index - 1);
-                String result;
+                JsonNode result;
                 try {
                     result = stateMachine.apply(entry.command());
                 } catch (RuntimeException e) {

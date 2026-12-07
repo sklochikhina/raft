@@ -6,10 +6,12 @@ import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.AppendEntries;
 import ru.nsu.klochikhina.raft.dto.AppendEntriesResponse;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeConfig;
 import ru.nsu.klochikhina.raft.model.NodeInfo;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 import ru.nsu.klochikhina.raft.property.ClusterProperties;
+import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
 import ru.nsu.klochikhina.raft.support.LogCapture;
 
 import java.util.ArrayList;
@@ -19,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static ru.nsu.klochikhina.raft.support.RaftTestFixture.node;
+import static ru.nsu.klochikhina.raft.support.RaftTestFixture.put;
 import static ru.nsu.klochikhina.raft.support.RaftTestFixture.application;
 
 class ReplicationServiceTests {
@@ -52,10 +55,9 @@ class ReplicationServiceTests {
         raftNode = new RaftNode(config, cluster);
         raftNode.init();
         raftNode.getLogEntries().addAll(List.of(
-                new LogEntry(1, 1, "A"),
-                new LogEntry(2, 1, "B"),
-                new LogEntry(3, 2, "C"),
-                new LogEntry(4, 3, "D")
+                new LogEntry(1, 1, put("A")),
+                new LogEntry(2, 1, put("B")),
+                new LogEntry(3, 2, put("C"))
         ));
         raftNode.becomeCandidate();
         raftNode.getCurrentTerm().set(3);
@@ -76,17 +78,18 @@ class ReplicationServiceTests {
         assertEquals(List.of(
                 new SentRequest(firstFollower, new AppendEntries(
                         3, 1, 1, 1,
-                        List.of(new LogEntry(2, 1, "B"), new LogEntry(3, 2, "C"), new LogEntry(4, 3, "D")),
+                        List.of(new LogEntry(2, 1, put("B")), new LogEntry(3, 2, put("C")), new LogEntry(4, 3, new NoOp())),
                         2
                 )),
                 new SentRequest(secondFollower, new AppendEntries(
-                        3, 1, 3, 2, List.of(new LogEntry(4, 3, "D")), 2
+                        3, 1, 3, 2, List.of(new LogEntry(4, 3, new NoOp())), 2
                 ))
         ), networkService.requests);
     }
 
     @Test
     void heartbeatUsesLastEntryWhenFollowersAreCaughtUp() {
+        raftNode.getNextIndex().replaceAll((_, _) -> 5);
         new HeartbeatService(replicationService).start();
 
         assertEquals(List.of(
@@ -134,7 +137,7 @@ class ReplicationServiceTests {
     void successConfirmsOnlyEntriesFromTheSentRequest() {
         raftNode.getNextIndex().put(2, 2);
         replicationService.replicateLog();
-        raftNode.getLogEntries().add(new LogEntry(5, 3, "E"));
+        raftNode.getLogEntries().add(new LogEntry(5, 3, put("E")));
 
         networkService.responses.getFirst().complete(new AppendEntriesResponse(true, 3));
 
@@ -145,12 +148,13 @@ class ReplicationServiceTests {
 
         replicationService.replicateLog();
         assertEquals(new SentRequest(firstFollower,
-                new AppendEntries(3, 1, 4, 3, List.of(new LogEntry(5, 3, "E")), 4)),
+                new AppendEntries(3, 1, 4, 3, List.of(new LogEntry(5, 3, put("E"))), 4)),
                 networkService.requests.get(2));
     }
 
     @Test
     void successfulHeartbeatConfirmsThePreviousEntryAndLogsProgressOnlyOnce() {
+        raftNode.getNextIndex().replaceAll((_, _) -> 5);
         try (LogCapture capture = new LogCapture(ReplicationService.class)) {
             replicationService.replicateLog();
             assertTrue(capture.messages().isEmpty());
@@ -181,8 +185,8 @@ class ReplicationServiceTests {
         RaftNode follower = new RaftNode(followerConfig, raftNode.getClusterProperties());
         follower.init();
         follower.getLogEntries().addAll(List.of(
-                new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B"),
-                new LogEntry(3, 1, "X"), new LogEntry(4, 1, "Y")
+                new LogEntry(1, 1, put("A")), new LogEntry(2, 1, put("B")),
+                new LogEntry(3, 1, put("X")), new LogEntry(4, 1, put("Y"))
         ));
         RaftService followerService = new RaftService(follower, mock(ReplicationService.class), application(follower));
 
@@ -238,7 +242,7 @@ class ReplicationServiceTests {
 
         networkService.responses.getFirst().completeExceptionally(new RuntimeException("timeout"));
 
-        assertEquals(5, raftNode.getNextIndex().get(2));
+        assertEquals(4, raftNode.getNextIndex().get(2));
         assertEquals(0, raftNode.getMatchIndex().get(2));
         replicationService.replicateLog();
         assertEquals(3, networkService.requests.size());
@@ -250,7 +254,7 @@ class ReplicationServiceTests {
 
         networkService.responses.getFirst().complete(null);
 
-        assertEquals(5, raftNode.getNextIndex().get(2));
+        assertEquals(4, raftNode.getNextIndex().get(2));
         assertEquals(0, raftNode.getMatchIndex().get(2));
         replicationService.replicateLog();
         assertEquals(3, networkService.requests.size());
@@ -272,7 +276,7 @@ class ReplicationServiceTests {
         assertEquals(2, raftNode.getCommitIndex());
 
         networkService.responses.get(2).complete(new AppendEntriesResponse(true, 4));
-        assertEquals(4, raftNode.getMatchIndex().get(2));
+        assertEquals(5, raftNode.getMatchIndex().get(2));
     }
 
     @Test
@@ -284,7 +288,7 @@ class ReplicationServiceTests {
 
         assertEquals(NodeStatus.FOLLOWER, raftNode.getStatus());
         assertEquals(0, raftNode.getMatchIndex().get(2));
-        assertEquals(5, raftNode.getNextIndex().get(2));
+        assertEquals(4, raftNode.getNextIndex().get(2));
         assertEquals(2, raftNode.getCommitIndex());
     }
 
@@ -309,7 +313,7 @@ class ReplicationServiceTests {
     void eachIndexNeedsItsOwnMajorityInFiveNodeCluster() {
         setUpLeader(5);
         replicationService.replicateLog();
-        raftNode.getLogEntries().add(new LogEntry(5, 3, "E"));
+        raftNode.getLogEntries().add(new LogEntry(5, 3, put("E")));
 
         networkService.responses.get(0).complete(new AppendEntriesResponse(true, 3));
         assertEquals(2, raftNode.getCommitIndex());
@@ -338,23 +342,41 @@ class ReplicationServiceTests {
     }
 
     @Test
-    void oldTermsCommitOnlyWhenCurrentTermEntryReachesMajority() {
+    void electionNoOpCommitsInheritedEntriesWithoutAClientWrite() {
+        var oldPut = put("inherited");
+        LogEntry inherited = new LogEntry(5, 3, oldPut);
+        raftNode.getLogEntries().add(inherited);
+        RaftNode follower = node(2, 3);
+        follower.getLogEntries().addAll(raftNode.getLogEntries());
+        follower.setCommitIndex(2);
+        var kv = new KeyValueStateMachine();
+        var followerService = new RaftService(follower, mock(ReplicationService.class), new ApplyService(follower, kv));
+
         raftNode.becomeCandidate();
         raftNode.becomeLeader();
-        replicationService.replicateLog();
+        LogEntry noOp = new LogEntry(6, 4, new NoOp());
+        assertEquals(noOp, raftNode.getLogEntries().getLast());
 
-        networkService.responses.get(0).complete(new AppendEntriesResponse(true, 4));
-        networkService.responses.get(1).complete(new AppendEntriesResponse(true, 4));
-        assertEquals(4, raftNode.getMatchIndex().get(2));
-        assertEquals(4, raftNode.getMatchIndex().get(3));
-        assertEquals(2, raftNode.getCommitIndex());
-
-        raftNode.getLogEntries().add(new LogEntry(5, 4, "E"));
+        // Даже если лидер знает о двух копиях старой записи, напрямую зафиксировать её нельзя.
+        raftNode.getMatchIndex().put(2, inherited.index());
         replicationService.replicateLog();
         assertEquals(2, raftNode.getCommitIndex());
+        assertEquals(2, raftNode.getLastApplied());
+        assertEquals(new AppendEntries(4, 1, 5, 3, List.of(noOp), 2),
+                networkService.requests.getFirst().request());
 
-        networkService.responses.get(2).complete(new AppendEntriesResponse(true, 4));
-        assertEquals(5, raftNode.getCommitIndex());
+        completeFromFollower(0, followerService);
+        assertEquals(noOp.index(), raftNode.getCommitIndex());
+        assertEquals(noOp.index(), raftNode.getLastApplied());
+        assertEquals(2, follower.getCommitIndex());
+        assertEquals(put("B").value(), kv.get(oldPut.key()).orElseThrow());
+
+        replicationService.replicateLog();
+        completeFromFollower(2, followerService);
+        assertEquals(raftNode.getLogEntries(), follower.getLogEntries());
+        assertEquals(noOp.index(), follower.getCommitIndex());
+        assertEquals(noOp.index(), follower.getLastApplied());
+        assertEquals(oldPut.value(), kv.get(oldPut.key()).orElseThrow());
     }
 
     @Test
@@ -457,8 +479,8 @@ class ReplicationServiceTests {
 
         networkService.responses.get(0).complete(new AppendEntriesResponse(false, 3));
 
-        assertEquals(4, raftNode.getMatchIndex().get(2));
-        assertEquals(5, raftNode.getNextIndex().get(2));
+        assertEquals(5, raftNode.getMatchIndex().get(2));
+        assertEquals(6, raftNode.getNextIndex().get(2));
         assertEquals(4, raftNode.getCurrentTerm().get());
     }
 
@@ -519,11 +541,11 @@ class ReplicationServiceTests {
         assertEquals(6, networkService.requests.size());
 
         networkService.responses.get(4).complete(new AppendEntriesResponse(true, 4));
-        raftNode.getLogEntries().add(new LogEntry(5, 4, "E"));
+        raftNode.getLogEntries().add(new LogEntry(6, 4, put("E")));
         replicationService.replicateLog();
         networkService.responses.get(6).complete(new AppendEntriesResponse(true, 4));
-        assertEquals(5, raftNode.getCommitIndex());
-        assertEquals(5, raftNode.getMatchIndex().get(2));
+        assertEquals(6, raftNode.getCommitIndex());
+        assertEquals(6, raftNode.getMatchIndex().get(2));
     }
 
     private void completeFromFollower(int requestIndex, RaftService followerService) {

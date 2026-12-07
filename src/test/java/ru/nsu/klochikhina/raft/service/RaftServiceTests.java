@@ -10,8 +10,12 @@ import org.mockito.ArgumentCaptor;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.*;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeInfo;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
+import ru.nsu.klochikhina.raft.model.Put;
+import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
+import ru.nsu.klochikhina.raft.support.RaftTestFixture;
 
 import java.util.Arrays;
 import java.util.List;
@@ -46,24 +50,25 @@ class RaftServiceTests {
 
     @Test
     void leaderAppendsWholeBatchWithItsCurrentTermAndStartsReplicationOutsideLock() {
-        raftNode.getLogEntries().add(new LogEntry(1, 1, "old"));
+        raftNode.getLogEntries().add(new LogEntry(1, 1, put("old")));
         raftNode.getCurrentTerm().set(1);
         raftNode.setCommitIndex(1);
         electLeader(raftNode);
         doAnswer(_ -> {
             assertFalse(Thread.holdsLock(raftNode));
-            assertEquals(3, raftNode.getLastLogIndex());
-            raftNode.setCommitIndex(3);
+            assertEquals(4, raftNode.getLastLogIndex());
+            raftNode.setCommitIndex(4);
             applyService.applyCommittedEntries();
             return null;
         }).when(replicationService).replicateLog();
 
-        AddEntriesResponse response = service.addEntries(new AddEntries(List.of("first", "second")));
+        AddEntriesResponse response = service.addEntries(List.of(put("first"), put("second")));
 
-        assertEquals(appliedResponse(2, "first", "second"), response);
-        assertEquals(List.of(new LogEntry(1, 1, "old"), new LogEntry(2, 2, "first"), new LogEntry(3, 2, "second")),
+        assertEquals(appliedResponse(3, "first", "second"), response);
+        assertEquals(List.of(new LogEntry(1, 1, put("old")), new LogEntry(2, 2, new NoOp()),
+                        new LogEntry(3, 2, put("first")), new LogEntry(4, 2, put("second"))),
                 raftNode.getLogEntries());
-        assertEquals(3, raftNode.getCommitIndex());
+        assertEquals(4, raftNode.getCommitIndex());
         verify(replicationService).replicateLog();
     }
 
@@ -73,40 +78,39 @@ class RaftServiceTests {
         raftNode.setStatus(status);
 
         assertEquals(new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of()),
-                service.addEntries(new AddEntries(List.of("command"))));
+                service.addEntries(List.of(put("command"))));
         assertTrue(raftNode.getLogEntries().isEmpty());
         verifyNoInteractions(replicationService);
     }
 
     @ParameterizedTest
     @MethodSource("invalidBatches")
-    void invalidBatchIsRejectedWithoutPartialAppend(AddEntries request) {
+    void invalidBatchIsRejectedWithoutPartialAppend(List<Put> request) {
         electLeader(raftNode);
-        raftNode.getLogEntries().add(new LogEntry(1, 1, "existing"));
+        raftNode.getLogEntries().add(new LogEntry(2, 1, put("existing")));
 
         assertEquals(new AddEntriesResponse(HttpStatus.BAD_REQUEST, false, false, List.of()), service.addEntries(request));
-        assertEquals(List.of(new LogEntry(1, 1, "existing")), raftNode.getLogEntries());
+        assertEquals(List.of(new LogEntry(1, 1, new NoOp()), new LogEntry(2, 1, put("existing"))), raftNode.getLogEntries());
         verifyNoInteractions(replicationService);
     }
 
-    static Stream<AddEntries> invalidBatches() {
-        return Stream.of(null, new AddEntries(null), new AddEntries(List.of()),
-                new AddEntries(Arrays.asList("valid", null)));
+    static Stream<List<Put>> invalidBatches() {
+        return Stream.of(null, List.of(), Arrays.asList(put("valid"), null));
     }
 
     @Test
-    void commandsAreStoredVerbatim() {
+    void putCommandsPreserveStringValuesAndOrder() {
         electLeader(raftNode);
-        List<String> commands = List.of("", "  spaced  ", "ключ=значение", "same", "same");
+        String[] values = {"", "  spaced  ", "ключ=значение", "same", "same"};
         doAnswer(_ -> {
             raftNode.setCommitIndex(raftNode.getLastLogIndex());
             applyService.applyCommittedEntries();
             return null;
         }).when(replicationService).replicateLog();
 
-        assertEquals(appliedResponse(1, commands.toArray(String[]::new)), service.addEntries(new AddEntries(commands)));
-
-        assertEquals(commands, service.status().entries().stream().map(LogEntry::command).toList());
+        List<Put> commands = Stream.of(values).map(RaftTestFixture::put).toList();
+        assertEquals(appliedResponse(2, values), service.addEntries(commands));
+        assertEquals(commands, service.status().entries().stream().skip(1).map(LogEntry::command).toList());
     }
 
     @Test
@@ -118,9 +122,9 @@ class RaftServiceTests {
         RaftService singleNodeService = new RaftService(singleNode,
                 new ReplicationService(singleNode, network, singleApplication), singleApplication);
 
-        assertEquals(appliedResponse(1, "A", "B"),
-                singleNodeService.addEntries(new AddEntries(List.of("A", "B"))));
-        assertEquals(2, singleNode.getCommitIndex());
+        assertEquals(appliedResponse(2, "A", "B"),
+                singleNodeService.addEntries(List.of(put("A"), put("B"))));
+        assertEquals(3, singleNode.getCommitIndex());
         verifyNoInteractions(network);
     }
 
@@ -129,19 +133,19 @@ class RaftServiceTests {
         electLeader(raftNode);
         doAnswer(_ -> {
             raftNode.becomeFollower(2);
-            raftNode.getLogEntries().clear();
-            raftNode.getLogEntries().add(new LogEntry(1, 2, "replacement"));
-            raftNode.setCommitIndex(1);
+            raftNode.getLogEntries().removeLast();
+            raftNode.getLogEntries().add(new LogEntry(2, 2, put("replacement")));
+            raftNode.setCommitIndex(2);
             return null;
         }).when(replicationService).replicateLog();
 
         assertEquals(new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of()),
-                service.addEntries(new AddEntries(List.of("original"))));
+                service.addEntries(List.of(put("original"))));
     }
 
     @Test
     void statusReturnsImmutableSnapshotWithCommitIndex() {
-        raftNode.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 2, "B")));
+        raftNode.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 2, put("B"))));
         raftNode.getCurrentTerm().set(2);
         raftNode.setCommitIndex(1);
 
@@ -150,11 +154,11 @@ class RaftServiceTests {
         raftNode.setCommitIndex(0);
         raftNode.becomeCandidate();
 
-        assertEquals(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 2, "B")), snapshot.entries());
+        assertEquals(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 2, put("B"))), snapshot.entries());
         assertEquals(1, snapshot.commitIndex());
         assertEquals(2, snapshot.currentTerm());
         assertEquals(NodeStatus.FOLLOWER, snapshot.status());
-        assertThrows(UnsupportedOperationException.class, () -> snapshot.entries().add(new LogEntry(3, 3, "C")));
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.entries().add(new LogEntry(3, 3, put("C"))));
     }
 
     @Test
@@ -170,7 +174,7 @@ class RaftServiceTests {
 
         assertEquals(new StatusResponse(new NodeInfo(1, 8081, "localhost"), NodeStatus.LEADER, 1,
                 List.of(new NodeInfo(2, 8082, "localhost"), new NodeInfo(3, 8083, "localhost")),
-                List.of(), 0, 0), service.status());
+                List.of(new LogEntry(1, 1, new NoOp())), 0, 0), service.status());
     }
 
     @Test
@@ -201,7 +205,7 @@ class RaftServiceTests {
                 .thenReturn(new CompletableFuture<>());
 
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var response = executor.submit(() -> leaderService.addEntries(new AddEntries(List.of("A", "B"))));
+            var response = executor.submit(() -> leaderService.addEntries(List.of(put("A"), put("B"))));
             assertTrue(sent.await(1, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> response.get(50, TimeUnit.MILLISECONDS));
             // Если ожидание удерживает монитор узла, этот запрос status не завершится.
@@ -210,9 +214,9 @@ class RaftServiceTests {
             ArgumentCaptor<AppendEntries> requests = ArgumentCaptor.forClass(AppendEntries.class);
             verify(network).sendAppendEntries(eq(peer), requests.capture());
             appendResponse.complete(followerService.appendEntries(requests.getValue()));
-            assertEquals(appliedResponse(1, "A", "B"), response.get(1, TimeUnit.SECONDS));
+            assertEquals(appliedResponse(2, "A", "B"), response.get(1, TimeUnit.SECONDS));
 
-            assertEquals(2, leaderService.status().commitIndex());
+            assertEquals(3, leaderService.status().commitIndex());
             assertEquals(0, followerService.status().commitIndex());
             replication.replicateLog();
             verify(network, times(2)).sendAppendEntries(eq(peer), requests.capture());
@@ -222,7 +226,7 @@ class RaftServiceTests {
             StatusResponse followerStatus = followerService.status();
             assertEquals(leaderStatus.entries(), followerStatus.entries());
             assertEquals(leaderStatus.commitIndex(), followerStatus.commitIndex());
-            assertEquals(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B")), followerStatus.entries());
+            assertEquals(List.of(new LogEntry(1, 1, new NoOp()), new LogEntry(2, 1, put("A")), new LogEntry(3, 1, put("B"))), followerStatus.entries());
         }
     }
 
@@ -236,9 +240,9 @@ class RaftServiceTests {
                 new ReplicationService(raftNode, network, applyService), applyService);
 
         assertEquals(new AddEntriesResponse(HttpStatus.GATEWAY_TIMEOUT, false, false, List.of()),
-                leaderService.addEntries(new AddEntries(List.of("A"))));
+                leaderService.addEntries(List.of(put("A"))));
         StatusResponse snapshot = leaderService.status();
-        assertEquals(List.of(new LogEntry(1, 1, "A")), snapshot.entries());
+        assertEquals(List.of(new LogEntry(1, 1, new NoOp()), new LogEntry(2, 1, put("A"))), snapshot.entries());
         assertEquals(0, snapshot.commitIndex());
     }
 
@@ -248,14 +252,14 @@ class RaftServiceTests {
         raftNode.getClusterProperties().setCommitTimeout(5000);
         CountDownLatch sent = signalReplicationStart(1);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var response = executor.submit(() -> service.addEntries(new AddEntries(List.of("A", "B"))));
+            var response = executor.submit(() -> service.addEntries(List.of(put("A"), put("B"))));
             assertTrue(sent.await(1, TimeUnit.SECONDS));
-            raftNode.setCommitIndex(1);
-            applyService.applyCommittedEntries();
-            assertThrows(TimeoutException.class, () -> response.get(50, TimeUnit.MILLISECONDS));
             raftNode.setCommitIndex(2);
             applyService.applyCommittedEntries();
-            assertEquals(appliedResponse(1, "A", "B"), response.get(1, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> response.get(50, TimeUnit.MILLISECONDS));
+            raftNode.setCommitIndex(3);
+            applyService.applyCommittedEntries();
+            assertEquals(appliedResponse(2, "A", "B"), response.get(1, TimeUnit.SECONDS));
         }
     }
 
@@ -265,7 +269,7 @@ class RaftServiceTests {
         raftNode.getClusterProperties().setCommitTimeout(5000);
         CountDownLatch sent = signalReplicationStart(1);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var response = executor.submit(() -> service.addEntries(new AddEntries(List.of("A"))));
+            var response = executor.submit(() -> service.addEntries(List.of(put("A"))));
             assertTrue(sent.await(1, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> response.get(50, TimeUnit.MILLISECONDS));
             raftNode.becomeFollower(2);
@@ -279,19 +283,19 @@ class RaftServiceTests {
         raftNode.getClusterProperties().setCommitTimeout(5000);
         CountDownLatch sent = signalReplicationStart(2);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var first = executor.submit(() -> service.addEntries(new AddEntries(List.of("A"))));
+            var first = executor.submit(() -> service.addEntries(List.of(put("A"))));
             // Дожидаемся первого добавления, чтобы индексы A и B были определены.
             verify(replicationService, timeout(1000)).replicateLog();
-            var second = executor.submit(() -> service.addEntries(new AddEntries(List.of("B"))));
+            var second = executor.submit(() -> service.addEntries(List.of(put("B"))));
             assertTrue(sent.await(1, TimeUnit.SECONDS));
-            raftNode.setCommitIndex(1);
-            applyService.applyCommittedEntries();
-            assertEquals(appliedResponse(1, "A"), first.get(1, TimeUnit.SECONDS));
-            assertThrows(TimeoutException.class, () -> second.get(50, TimeUnit.MILLISECONDS));
             raftNode.setCommitIndex(2);
             applyService.applyCommittedEntries();
-            assertEquals(appliedResponse(2, "B"), second.get(1, TimeUnit.SECONDS));
-            assertEquals(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B")),
+            assertEquals(appliedResponse(2, "A"), first.get(1, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> second.get(50, TimeUnit.MILLISECONDS));
+            raftNode.setCommitIndex(3);
+            applyService.applyCommittedEntries();
+            assertEquals(appliedResponse(3, "B"), second.get(1, TimeUnit.SECONDS));
+            assertEquals(List.of(new LogEntry(1, 1, new NoOp()), new LogEntry(2, 1, put("A")), new LogEntry(3, 1, put("B"))),
                     raftNode.getLogEntries());
         }
     }
@@ -302,14 +306,14 @@ class RaftServiceTests {
         raftNode.getClusterProperties().setCommitTimeout(5000);
         CountDownLatch sent = signalReplicationStart(1);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var response = executor.submit(() -> service.addEntries(new AddEntries(List.of("A"))));
+            var response = executor.submit(() -> service.addEntries(List.of(put("A"))));
             assertTrue(sent.await(1, TimeUnit.SECONDS));
-            raftNode.setCommitIndex(1);
+            raftNode.setCommitIndex(2);
             assertThrows(TimeoutException.class, () -> response.get(50, TimeUnit.MILLISECONDS));
             assertEquals(0, raftNode.getLastApplied());
 
             applyService.applyCommittedEntries();
-            assertEquals(appliedResponse(1, "A"), response.get(1, TimeUnit.SECONDS));
+            assertEquals(appliedResponse(2, "A"), response.get(1, TimeUnit.SECONDS));
         }
     }
 
@@ -319,16 +323,20 @@ class RaftServiceTests {
         NetworkService network = mock(NetworkService.class);
         when(network.sendAppendEntries(any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(new AppendEntriesResponse(true, 1)));
-        ApplyService failingApplication = new ApplyService(raftNode, _ -> {
-            throw new IllegalStateException("state machine unavailable");
+        var machine = new KeyValueStateMachine();
+        ApplyService failingApplication = new ApplyService(raftNode, command -> {
+            if (command instanceof Put) {
+                throw new IllegalStateException("state machine unavailable");
+            }
+            return machine.apply(command);
         });
         RaftService service = new RaftService(raftNode,
                 new ReplicationService(raftNode, network, failingApplication), failingApplication);
 
         assertEquals(new AddEntriesResponse(HttpStatus.GATEWAY_TIMEOUT, true, false, List.of()),
-                service.addEntries(new AddEntries(List.of("A"))));
-        assertEquals(1, raftNode.getCommitIndex());
-        assertEquals(0, raftNode.getLastApplied());
+                service.addEntries(List.of(put("A"))));
+        assertEquals(2, raftNode.getCommitIndex());
+        assertEquals(1, raftNode.getLastApplied());
     }
 
     @Test
@@ -339,7 +347,7 @@ class RaftServiceTests {
         AtomicReference<AddEntriesResponse> response = new AtomicReference<>();
         AtomicBoolean interrupted = new AtomicBoolean();
         Thread client = Thread.ofPlatform().start(() -> {
-            response.set(service.addEntries(new AddEntries(List.of("A"))));
+            response.set(service.addEntries(List.of(put("A"))));
             interrupted.set(Thread.currentThread().isInterrupted());
         });
         try {

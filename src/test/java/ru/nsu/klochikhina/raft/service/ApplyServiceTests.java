@@ -6,43 +6,50 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.CommandResult;
+import ru.nsu.klochikhina.raft.model.Command;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.Put;
+import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
 import ru.nsu.klochikhina.raft.statemachine.StateMachine;
-import ru.nsu.klochikhina.raft.statemachine.StringStateMachine;
 import ru.nsu.klochikhina.raft.support.LogCapture;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static ru.nsu.klochikhina.raft.support.RaftTestFixture.node;
+import static ru.nsu.klochikhina.raft.support.RaftTestFixture.*;
 
 class ApplyServiceTests {
 
     @Test
     void appliesOnlyCommittedPrefixInOrderAndDoesNotRepeatIt() {
         RaftNode node = node(3);
-        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"),
-                new LogEntry(2, 1, "B"), new LogEntry(3, 2, "C")));
+        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")),
+                new LogEntry(2, 1, put("B")), new LogEntry(3, 2, put("C"))));
         node.setCommitIndex(2);
-        StringStateMachine machine = new StringStateMachine();
-        ApplyService service = new ApplyService(node, machine);
+        KeyValueStateMachine machine = new KeyValueStateMachine();
+        List<Command> applied = new ArrayList<>();
+        ApplyService service = new ApplyService(node, command -> {
+            applied.add(command);
+            return machine.apply(command);
+        });
 
         try (LogCapture capture = new LogCapture(ApplyService.class, Level.DEBUG)) {
             service.applyCommittedEntries();
             List<CommandResult> snapshot = service.resultsFor(1, 2);
             service.applyCommittedEntries();
-            assertEquals(List.of("A", "B"), machine.commands());
+            assertEquals(List.of(put("A"), put("B")), applied);
             assertEquals(2, node.getLastApplied());
-            assertEquals(List.of(new CommandResult(1, "applied: A"), new CommandResult(2, "applied: B")), snapshot);
+            assertEquals(List.of(putResult(1, "A"), putResult(2, "B")), snapshot);
             assertEquals(2, capture.messages().size());
 
             node.setCommitIndex(3);
             service.applyCommittedEntries();
-            assertEquals(List.of("A", "B", "C"), machine.commands());
+            assertEquals(List.of(put("A"), put("B"), put("C")), applied);
             assertEquals(3, node.getLastApplied());
-            assertEquals(List.of(new CommandResult(3, "applied: C")), service.resultsFor(3, 3));
+            assertEquals(List.of(putResult(3, "C")), service.resultsFor(3, 3));
             assertEquals(2, snapshot.size());
             assertThrows(UnsupportedOperationException.class, snapshot::clear);
             assertEquals(3, capture.messages().size());
@@ -52,16 +59,17 @@ class ApplyServiceTests {
     @Test
     void appliesCommandsWithoutPerEntryMessagesAtInfoAndRestoresLoggerLevel() {
         RaftNode node = node(3);
-        node.getLogEntries().add(new LogEntry(1, 1, "A"));
+        Put put = new Put("letter", StringNode.valueOf("A"));
+        node.getLogEntries().add(new LogEntry(1, 1, put));
         node.setCommitIndex(1);
-        StringStateMachine machine = new StringStateMachine();
+        KeyValueStateMachine machine = new KeyValueStateMachine();
         ApplyService service = new ApplyService(node, machine);
         Logger logger = (Logger) LoggerFactory.getLogger(ApplyService.class);
         Level previousLevel = logger.getLevel();
 
         try (LogCapture capture = new LogCapture(ApplyService.class, Level.INFO)) {
             service.applyCommittedEntries();
-            assertEquals(List.of("A"), machine.commands());
+            assertEquals(put.value(), machine.get("letter").orElseThrow());
             assertEquals(1, node.getLastApplied());
             assertTrue(capture.messages().isEmpty());
         }
@@ -72,41 +80,42 @@ class ApplyServiceTests {
     @Test
     void doesNotApplyUncommittedEntries() {
         RaftNode node = node(3);
-        node.getLogEntries().add(new LogEntry(1, 1, "A"));
-        StringStateMachine machine = new StringStateMachine();
+        node.getLogEntries().add(new LogEntry(1, 1, new Put("letter", StringNode.valueOf("A"))));
+        KeyValueStateMachine machine = new KeyValueStateMachine();
         ApplyService service = new ApplyService(node, machine);
 
         service.applyCommittedEntries();
 
-        assertTrue(machine.commands().isEmpty());
+        assertTrue(machine.get("letter").isEmpty());
         assertEquals(0, node.getLastApplied());
     }
 
     @Test
     void failedCommandStopsApplicationAndRetryDoesNotRepeatSuccessfulPrefix() {
         RaftNode node = node(3);
-        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B")));
+        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 1, put("B"))));
         node.setCommitIndex(2);
-        List<String> commands = new ArrayList<>();
+        List<Command> commands = new ArrayList<>();
         AtomicBoolean fail = new AtomicBoolean(true);
+        var kv = new KeyValueStateMachine();
         StateMachine machine = command -> {
-            if (command.equals("B") && fail.get()) {
+            if (command.equals(put("B")) && fail.get()) {
                 throw new IllegalStateException("temporary failure");
             }
             commands.add(command);
-            return "applied: " + command;
+            return kv.apply(command);
         };
         ApplyService service = new ApplyService(node, machine);
 
         service.applyCommittedEntries();
         assertEquals(1, node.getLastApplied());
-        assertEquals(List.of("A"), commands);
-        assertEquals(List.of(new CommandResult(1, "applied: A")), service.resultsFor(1, 1));
+        assertEquals(List.of(put("A")), commands);
+        assertEquals(List.of(putResult(1, "A")), service.resultsFor(1, 1));
 
         fail.set(false);
         service.applyCommittedEntries();
         assertEquals(2, node.getLastApplied());
-        assertEquals(List.of("A", "B"), commands);
-        assertEquals(List.of(new CommandResult(2, "applied: B")), service.resultsFor(2, 2));
+        assertEquals(List.of(put("A"), put("B")), commands);
+        assertEquals(List.of(putResult(2, "B")), service.resultsFor(2, 2));
     }
 }

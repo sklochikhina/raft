@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeConfig;
 import ru.nsu.klochikhina.raft.model.NodeInfo;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
@@ -97,14 +98,17 @@ public class RaftNode {
         nextIndex.clear();
         matchIndex.clear();
 
-        int initNextIndex = getLastLogIndex() + 1;
+        // Большинство копий NoOp текущего терма позволит зафиксировать и унаследованный префикс.
+        // Начинаем отправку каждому follower с индекса самой NoOp.
+        int noOpIndex = getLastLogIndex() + 1;
+        logEntries.add(new LogEntry(noOpIndex, currentTerm.get(), new NoOp()));
 
         for (NodeInfo node : clusterProperties.getNodes()) {
             if (node.id() == config.getNodeId()) {
                 continue;
             }
 
-            nextIndex.put(node.id(), initNextIndex);
+            nextIndex.put(node.id(), noOpIndex);
             matchIndex.put(node.id(), 0);
         }
 

@@ -1,7 +1,6 @@
 package ru.nsu.klochikhina.raft.controller;
 
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import ru.nsu.klochikhina.raft.dto.*;
 import ru.nsu.klochikhina.raft.service.RaftService;
@@ -16,12 +15,6 @@ public class RaftController {
     @GetMapping("/status")
     public StatusResponse status() {
         return raftService.status();
-    }
-
-    @PostMapping("/add_entries")
-    public ResponseEntity<AddEntriesResponse> addEntries(@RequestBody AddEntries entries) {
-        AddEntriesResponse response = raftService.addEntries(entries);
-        return ResponseEntity.status(response.status()).body(response);
     }
 
     @PostMapping("/request_vote")

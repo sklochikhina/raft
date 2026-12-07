@@ -1,0 +1,49 @@
+package ru.nsu.klochikhina.raft.controller;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.*;
+import ru.nsu.klochikhina.raft.dto.AddEntries;
+import ru.nsu.klochikhina.raft.dto.AddEntriesResponse;
+import ru.nsu.klochikhina.raft.dto.HashtablePostInput;
+import ru.nsu.klochikhina.raft.dto.HashtablePostOutput;
+import ru.nsu.klochikhina.raft.service.ClientService;
+
+import java.util.List;
+
+@RequiredArgsConstructor
+@RestController
+public class ClientController {
+
+    private final ClientService clientService;
+
+    @PostMapping("/query")
+    public ResponseEntity<AddEntriesResponse> query(@RequestBody HashtablePostInput query) {
+        return write(List.of(query));
+    }
+
+    @PostMapping("/add_entries")
+    public ResponseEntity<AddEntriesResponse> addEntries(@RequestBody AddEntries batch) {
+        return write(batch.entries());
+    }
+
+    @GetMapping("/query")
+    public ResponseEntity<HashtablePostOutput> query(@RequestParam String key)
+            throws MissingServletRequestParameterException {
+        if (key.isEmpty()) {
+            throw new MissingServletRequestParameterException("key", "String");
+        }
+        return ResponseEntity.of(clientService.getQuery(key));
+    }
+
+    @GetMapping("/log")
+    public List<HashtablePostOutput> log() {
+        return clientService.showLog();
+    }
+
+    private ResponseEntity<AddEntriesResponse> write(List<HashtablePostInput> entries) {
+        AddEntriesResponse response = clientService.addEntries(entries);
+        return ResponseEntity.status(response.status()).body(response);
+    }
+}

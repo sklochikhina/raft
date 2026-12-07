@@ -1,6 +1,9 @@
 spring:
   application:
     name: RAFT
+  jackson:
+    deserialization:
+      use-big-decimal-for-floats: true
   output:
     ansi:
       enabled: always

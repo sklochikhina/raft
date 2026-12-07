@@ -2,6 +2,7 @@ package ru.nsu.klochikhina.raft;
 
 import org.junit.jupiter.api.Test;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 
 import java.util.List;
@@ -28,7 +29,7 @@ class RaftNodeTests {
     @Test
     void newElectionIncrementsTermAndVotesForSelfWithoutLosingLog() {
         RaftNode node = node(3);
-        node.getLogEntries().add(new LogEntry(1, 1, "A"));
+        node.getLogEntries().add(new LogEntry(1, 1, put("A")));
         node.getCurrentTerm().set(1);
         node.setCommitIndex(1);
 
@@ -37,7 +38,7 @@ class RaftNodeTests {
         assertEquals(NodeStatus.CANDIDATE, node.getStatus());
         assertEquals(2, node.getCurrentTerm().get());
         assertEquals(1, node.getVotedFor());
-        assertEquals(List.of(new LogEntry(1, 1, "A")), node.getLogEntries());
+        assertEquals(List.of(new LogEntry(1, 1, put("A"))), node.getLogEntries());
         assertEquals(1, node.getCommitIndex());
     }
 
@@ -48,23 +49,29 @@ class RaftNodeTests {
 
         assertEquals(NodeStatus.FOLLOWER, node.getStatus());
         assertTrue(node.getNextIndex().isEmpty());
+        assertTrue(node.getLogEntries().isEmpty());
     }
 
     @Test
     void eachLeadershipInitializesFollowerProgressFromCurrentLog() {
         RaftNode node = node(3);
-        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B")));
+        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 1, put("B"))));
+        node.getCurrentTerm().set(1);
         electLeader(node);
+        node.becomeLeader();
+        assertEquals(3, node.getLastLogIndex());
+        assertEquals(new LogEntry(3, 2, new NoOp()), node.getLogEntries().getLast());
         assertEquals(Map.of(2, 3, 3, 3), node.getNextIndex());
         assertEquals(Map.of(2, 0, 3, 0), node.getMatchIndex());
 
         node.getNextIndex().put(2, 1);
         node.getMatchIndex().put(2, 2);
-        node.becomeFollower(2);
-        node.getLogEntries().add(new LogEntry(3, 2, "C"));
+        node.becomeFollower(3);
+        node.getLogEntries().add(new LogEntry(4, 3, put("C")));
         electLeader(node);
 
-        assertEquals(Map.of(2, 4, 3, 4), node.getNextIndex());
+        assertEquals(new LogEntry(5, 4, new NoOp()), node.getLogEntries().getLast());
+        assertEquals(Map.of(2, 5, 3, 5), node.getNextIndex());
         assertEquals(Map.of(2, 0, 3, 0), node.getMatchIndex());
     }
 

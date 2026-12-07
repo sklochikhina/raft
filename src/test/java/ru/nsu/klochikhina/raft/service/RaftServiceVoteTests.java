@@ -18,6 +18,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static ru.nsu.klochikhina.raft.support.RaftTestFixture.put;
 import static ru.nsu.klochikhina.raft.support.RaftTestFixture.application;
 
 class RaftServiceVoteTests {
@@ -43,7 +44,7 @@ class RaftServiceVoteTests {
         raftNode.init();
         raftNode.getCurrentTerm().set(3);
         raftNode.getLogEntries().addAll(List.of(
-                new LogEntry(1, 1, "A"), new LogEntry(2, 1, "B"), new LogEntry(3, 2, "C")
+                new LogEntry(1, 1, put("A")), new LogEntry(2, 1, put("B")), new LogEntry(3, 2, put("C"))
         ));
         raftNode.setLastHeartbeat(100);
         raftService = new RaftService(raftNode, mock(ReplicationService.class), application(raftNode));

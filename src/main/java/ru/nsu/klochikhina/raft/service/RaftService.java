@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.*;
+import ru.nsu.klochikhina.raft.model.Command;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.model.NodeInfo;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
@@ -43,74 +44,16 @@ public class RaftService {
                     raftNode.getStatus(),
                     raftNode.getCurrentTerm().get(),
                     peers,
-                    List.copyOf(raftNode.getLogEntries()),
+                    logSnapshot(),
                     raftNode.getCommitIndex(),
                     raftNode.getLastApplied()
             );
         }
     }
 
-    public AddEntriesResponse addEntries(AddEntries entries) {
-        if (entries == null || entries.entries() == null || entries.entries().isEmpty()
-                || entries.entries().stream().anyMatch(Objects::isNull)) {
-            return new AddEntriesResponse(HttpStatus.BAD_REQUEST, false, false, List.of());
-        }
-
-        List<String> commands = List.copyOf(entries.entries());
-        long requestTerm;
-        int lastIndex;
-        LogEntry lastEntry;
+    List<LogEntry> logSnapshot() {
         synchronized (raftNode) {
-            if (raftNode.getStatus() != NodeStatus.LEADER) {
-                return new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of());
-            }
-
-            requestTerm = raftNode.getCurrentTerm().get();
-            List<LogEntry> batch = new ArrayList<>(commands.size());
-            int index = raftNode.getLastLogIndex() + 1;
-            for (String command : commands) {
-                batch.add(new LogEntry(index++, requestTerm, command));
-            }
-            raftNode.getLogEntries().addAll(batch);
-            lastIndex = raftNode.getLastLogIndex();
-            lastEntry = batch.getLast();
-        }
-
-        long deadline = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(raftNode.getClusterProperties().getCommitTimeout());
-
-        replicationService.replicateLog();
-        int firstIndex = lastIndex - commands.size() + 1;
-        return awaitApplication(firstIndex, lastIndex, lastEntry, requestTerm, deadline);
-    }
-
-    private AddEntriesResponse awaitApplication(int firstIndex, int lastIndex, LogEntry lastEntry,
-                                                long requestTerm, long deadline) {
-        synchronized (raftNode) {
-            while (true) {
-                boolean sameEntry = raftNode.getLastLogIndex() >= lastIndex
-                        && raftNode.getLogEntries().get(lastIndex - 1).equals(lastEntry);
-                boolean committed = sameEntry && raftNode.getCommitIndex() >= lastIndex;
-                if (committed && raftNode.getLastApplied() >= lastIndex) {
-                    return new AddEntriesResponse(HttpStatus.OK, true, true,
-                            applyService.resultsFor(firstIndex, lastIndex));
-                }
-                if (!sameEntry || raftNode.getStatus() != NodeStatus.LEADER
-                        || raftNode.getCurrentTerm().get() != requestTerm) {
-                    return new AddEntriesResponse(HttpStatus.CONFLICT, committed, false, List.of());
-                }
-
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
-                    return new AddEntriesResponse(HttpStatus.GATEWAY_TIMEOUT, committed, false, List.of());
-                }
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(raftNode, remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return new AddEntriesResponse(HttpStatus.SERVICE_UNAVAILABLE, committed, false, List.of());
-                }
-            }
+            return List.copyOf(raftNode.getLogEntries());
         }
     }
 
@@ -231,5 +174,71 @@ public class RaftService {
             return candidateLastLogTerm > myLastLogTerm;
         }
         return candidateLastLogIndex >= myLastLogIndex;
+    }
+
+    public AddEntriesResponse addEntries(List<? extends Command> entries) {
+        if (entries == null || entries.isEmpty() || entries.stream().anyMatch(Objects::isNull)) {
+            return new AddEntriesResponse(HttpStatus.BAD_REQUEST, false, false, List.of());
+        }
+
+        List<Command> commands = List.copyOf(entries);
+        long requestTerm;
+        int lastIndex;
+        LogEntry lastEntry;
+        synchronized (raftNode) {
+            if (raftNode.getStatus() != NodeStatus.LEADER) {
+                return new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of());
+            }
+
+            requestTerm = raftNode.getCurrentTerm().get();
+            List<LogEntry> batch = new ArrayList<>(commands.size());
+            int index = raftNode.getLastLogIndex() + 1;
+            for (Command command : commands) {
+                batch.add(new LogEntry(index++, requestTerm, command));
+            }
+            raftNode.getLogEntries().addAll(batch);
+            lastIndex = raftNode.getLastLogIndex();
+            lastEntry = batch.getLast();
+        }
+
+        long deadline = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(raftNode.getClusterProperties().getCommitTimeout());
+
+        replicationService.replicateLog();
+        int firstIndex = lastIndex - commands.size() + 1;
+        return awaitApplication(firstIndex, lastIndex, lastEntry, requestTerm, deadline);
+    }
+
+    private AddEntriesResponse awaitApplication(int firstIndex, int lastIndex, LogEntry lastEntry,
+                                                long requestTerm, long deadline) {
+        synchronized (raftNode) {
+            while (true) {
+                boolean sameEntry = raftNode.getLastLogIndex() >= lastIndex
+                        && raftNode.getLogEntries().get(lastIndex - 1).equals(lastEntry);
+                boolean committed = sameEntry && raftNode.getCommitIndex() >= lastIndex;
+
+                if (committed && raftNode.getLastApplied() >= lastIndex) {
+                    return new AddEntriesResponse(HttpStatus.OK, true, true,
+                            applyService.resultsFor(firstIndex, lastIndex));
+                }
+
+                if (!sameEntry || raftNode.getStatus() != NodeStatus.LEADER
+                        || raftNode.getCurrentTerm().get() != requestTerm) {
+                    return new AddEntriesResponse(HttpStatus.CONFLICT, committed, false, List.of());
+                }
+
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return new AddEntriesResponse(HttpStatus.GATEWAY_TIMEOUT, committed, false, List.of());
+                }
+
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(raftNode, remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return new AddEntriesResponse(HttpStatus.SERVICE_UNAVAILABLE, committed, false, List.of());
+                }
+            }
+        }
     }
 }

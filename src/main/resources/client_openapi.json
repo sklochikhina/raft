@@ -1,0 +1,290 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FastAPI",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/query": {
+      "post": {
+        "summary": "Post",
+        "operationId": "post_query_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HashtablePostInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"$ref": "#/components/responses/Applied"},
+          "409": {"$ref": "#/components/responses/NotLeader"},
+          "422": {"$ref": "#/components/responses/InvalidWrite"},
+          "503": {"$ref": "#/components/responses/Interrupted"},
+          "504": {"$ref": "#/components/responses/WriteTimeout"}
+        }
+      },
+      "get": {
+        "summary": "Get",
+        "operationId": "get_query_get",
+        "description": "Возвращает последнее значение, применённое на этом узле. Отстающий follower может вернуть более раннее значение.",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Ключ в хэш-таблице",
+              "title": "Key"
+            },
+            "description": "Ключ в хэш-таблице"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HashtablePostOutput"
+                }
+              }
+            }
+          },
+          "404": {"description": "На этом узле ещё не применялся Put с таким ключом."},
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/add_entries": {
+      "post": {
+        "summary": "Добавить пакет команд",
+        "operationId": "add_entries",
+        "description": "Лидер принимает непустой список пар key/value. Результаты применённых команд идут в порядке запроса.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/AddEntries"}}
+          }
+        },
+        "responses": {
+          "200": {"$ref": "#/components/responses/Applied"},
+          "409": {"$ref": "#/components/responses/NotLeader"},
+          "422": {"$ref": "#/components/responses/InvalidWrite"},
+          "503": {"$ref": "#/components/responses/Interrupted"},
+          "504": {"$ref": "#/components/responses/WriteTimeout"}
+        }
+      }
+    },
+    "/log": {
+      "get": {
+        "summary": "Get Log",
+        "description": "(новое) Отдаёт список всех пользовательских команд (HashtablePost) из raft-лога\nузла, в порядке их индекса в логе. Служебные NoOp-записи (добавляются лидером\nсразу после избрания) в список не включаются.",
+        "operationId": "get_log_log_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HashtablePostOutput"
+                  },
+                  "type": "array",
+                  "title": "Response Get Log Log Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Applied": {
+        "description": "Весь запрос зафиксирован и применён у лидера.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
+      },
+      "NotLeader": {
+        "description": "Узел получил запрос вне роли лидера либо потерял лидерство или записи во время ожидания.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
+      },
+      "InvalidWrite": {
+        "description": "Ошибка валидации тела запроса.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+      },
+      "Interrupted": {
+        "description": "Ожидание применения прервано.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
+      },
+      "WriteTimeout": {
+        "description": "Истёк срок ожидания фиксации или применения.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
+      }
+    },
+    "schemas": {
+      "AddEntries": {
+        "type": "object",
+        "required": ["entries"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"$ref": "#/components/schemas/HashtablePostInput"}
+          }
+        }
+      },
+      "AddEntriesResponse": {
+        "type": "object",
+        "required": ["status", "committed", "applied", "results"],
+        "properties": {
+          "status": {"type": "string"},
+          "committed": {"type": "boolean"},
+          "applied": {"type": "boolean"},
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "result"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 1},
+                "result": {"$ref": "#/components/schemas/HashtablePostOutput"}
+              }
+            }
+          }
+        }
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HashtablePostInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": ["key", "value"],
+        "title": "HashtablePostInput"
+      },
+      "HashtablePostOutput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": ["key", "value"],
+        "title": "HashtablePostOutput",
+        "description": "Ответ на чтение ключа и элемент списка лога (GET /query, GET /log)."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": ["loc", "msg", "type"],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

@@ -6,9 +6,12 @@ import ru.nsu.klochikhina.raft.dto.AddEntriesResponse;
 import ru.nsu.klochikhina.raft.dto.CommandResult;
 import ru.nsu.klochikhina.raft.model.NodeConfig;
 import ru.nsu.klochikhina.raft.model.NodeInfo;
+import ru.nsu.klochikhina.raft.model.Put;
 import ru.nsu.klochikhina.raft.property.ClusterProperties;
 import ru.nsu.klochikhina.raft.service.ApplyService;
-import ru.nsu.klochikhina.raft.statemachine.StringStateMachine;
+import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,13 +54,21 @@ public final class RaftTestFixture {
     }
 
     public static ApplyService application(RaftNode node) {
-        return new ApplyService(node, new StringStateMachine());
+        return new ApplyService(node, new KeyValueStateMachine());
     }
 
-    public static AddEntriesResponse appliedResponse(int firstIndex, String... commands) {
+    public static Put put(String value) {
+        return new Put("key", StringNode.valueOf(value));
+    }
+
+    public static CommandResult putResult(int index, String value) {
+        return new CommandResult(index, JsonNodeFactory.instance.objectNode().put("key", "key").put("value", value));
+    }
+
+    public static AddEntriesResponse appliedResponse(int firstIndex, String... values) {
         List<CommandResult> results = new ArrayList<>();
-        for (int offset = 0; offset < commands.length; offset++) {
-            results.add(new CommandResult(firstIndex + offset, "applied: " + commands[offset]));
+        for (int offset = 0; offset < values.length; offset++) {
+            results.add(putResult(firstIndex + offset, values[offset]));
         }
         return new AddEntriesResponse(HttpStatus.OK, true, true, List.copyOf(results));
     }

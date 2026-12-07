@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.RequestVote;
 import ru.nsu.klochikhina.raft.model.LogEntry;
+import ru.nsu.klochikhina.raft.model.NoOp;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 
 import java.util.List;
@@ -54,7 +55,7 @@ class ElectionServiceTests {
     @Test
     void expiredFollowerStartsElectionWithActualLogMetadataOutsideNodeLock() {
         node.getCurrentTerm().set(2);
-        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, "A"), new LogEntry(2, 2, "B")));
+        node.getLogEntries().addAll(List.of(new LogEntry(1, 1, put("A")), new LogEntry(2, 2, put("B"))));
         expireTimer();
         doAnswer(_ -> {
             assertFalse(Thread.holdsLock(node));
@@ -83,7 +84,7 @@ class ElectionServiceTests {
     }
 
     @Test
-    void singleNodeElectsItselfWithoutHttpRequests() {
+    void singleNodeElectsItselfAndCommitsItsNoOpWithoutClientWrites() {
         RaftNode singleNode = node(1);
         singleNode.setLastHeartbeat(0);
         singleNode.setElectionTimeout(0);
@@ -93,6 +94,10 @@ class ElectionServiceTests {
 
         assertEquals(NodeStatus.LEADER, singleNode.getStatus());
         assertEquals(1, singleNode.getCurrentTerm().get());
+        assertEquals(List.of(new LogEntry(1, 1, new NoOp())), singleNode.getLogEntries());
+        new HeartbeatService(new ReplicationService(singleNode, localNetwork, application(singleNode))).start();
+        assertEquals(1, singleNode.getCommitIndex());
+        assertEquals(1, singleNode.getLastApplied());
     }
 
     private void expireTimer() {
