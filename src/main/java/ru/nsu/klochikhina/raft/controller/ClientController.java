@@ -1,6 +1,7 @@
 package ru.nsu.klochikhina.raft.controller;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.*;
@@ -44,6 +45,9 @@ public class ClientController {
 
     private ResponseEntity<AddEntriesResponse> write(List<HashtablePostInput> entries) {
         AddEntriesResponse response = clientService.addEntries(entries);
+        if (response.status() == HttpStatus.TEMPORARY_REDIRECT) {
+            return ResponseEntity.status(response.status()).build();
+        }
         return ResponseEntity.status(response.status()).body(response);
     }
 }

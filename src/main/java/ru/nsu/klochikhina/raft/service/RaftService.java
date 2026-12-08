@@ -186,6 +186,9 @@ public class RaftService {
         int lastIndex;
         LogEntry lastEntry;
         synchronized (raftNode) {
+            if (raftNode.getStatus() == NodeStatus.FOLLOWER) {
+                return new AddEntriesResponse(HttpStatus.TEMPORARY_REDIRECT, false, false, List.of());
+            }
             if (raftNode.getStatus() != NodeStatus.LEADER) {
                 return new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of());
             }

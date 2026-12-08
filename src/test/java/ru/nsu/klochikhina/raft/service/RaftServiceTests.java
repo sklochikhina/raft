@@ -77,7 +77,8 @@ class RaftServiceTests {
     void nonLeaderRejectsWritesWithoutChangingLog(NodeStatus status) {
         raftNode.setStatus(status);
 
-        assertEquals(new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of()),
+        HttpStatus expected = status == NodeStatus.FOLLOWER ? HttpStatus.TEMPORARY_REDIRECT : HttpStatus.CONFLICT;
+        assertEquals(new AddEntriesResponse(expected, false, false, List.of()),
                 service.addEntries(List.of(put("command"))));
         assertTrue(raftNode.getLogEntries().isEmpty());
         verifyNoInteractions(replicationService);

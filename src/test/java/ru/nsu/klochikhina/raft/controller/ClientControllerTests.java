@@ -3,10 +3,10 @@ package ru.nsu.klochikhina.raft.controller;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -79,6 +79,8 @@ class ClientControllerTests {
                   {"key":"number","value":2.75},
                   {"key":"list","value":["one",false,null]},
                   {"key":"profile","value":{"settings":{"enabled":true,"levels":[1,2]}}},
+                  {"key":"enabled","value":true},
+                  {"key":"disabled","value":false},
                   {"key":"","value":null}
                 ]}
                 """;
@@ -105,7 +107,7 @@ class ClientControllerTests {
         verify(network, times(2)).sendAppendEntries(any(), requests.capture());
         requests.getAllValues().forEach(request -> assertEquals(node.getLogEntries(), request.entries()));
 
-        for (int i : new int[]{1, 2, 3}) {
+        for (int i : new int[]{1, 2, 3, 4, 5}) {
             JsonNode pair = pairs.get(i);
             read(pair.get("key").stringValue())
                     .andExpect(status().isOk())
@@ -144,6 +146,24 @@ class ClientControllerTests {
                 {"key":" ","value":null}
                 """, STRICT));
         read("unknown").andExpect(status().isNotFound());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void singleQueryAcceptsBooleanValueAndReturnsItOnRead(boolean value) throws Exception {
+        setUpCluster(1);
+        electLeader(node);
+        String pair = """
+                {"key":"catalog:bool_%s","value":%s}
+                """.formatted(value, value);
+
+        postJson("/query", pair).andExpect(status().isOk())
+                .andExpect(jsonPath("$.committed").value(true))
+                .andExpect(jsonPath("$.applied").value(true))
+                .andExpect(jsonPath("$.results[0].result.value").value(value));
+
+        read("catalog:bool_" + value).andExpect(status().isOk())
+                .andExpect(content().json(pair, STRICT));
     }
 
     @ParameterizedTest
@@ -216,8 +236,7 @@ class ClientControllerTests {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"entries\":null}", "{\"entries\":[]}", "{", "{\"entries\":[\"text\"]}",
             "{\"entries\":[{\"key\":\"ok\",\"value\":1},null]}",
-            "{\"entries\":[{\"key\":\"ok\",\"value\":1},{\"key\":\"missing\"}]}",
-            "{\"entries\":[{\"key\":\"ok\",\"value\":1},{\"key\":\"bool\",\"value\":true}]}"})
+            "{\"entries\":[{\"key\":\"ok\",\"value\":1},{\"key\":\"missing\"}]}"})
     void invalidBatchReturns422BeforeAppendingAnyCommand(String body) throws Exception {
         electLeader(node);
         var before = List.copyOf(node.getLogEntries());
@@ -232,7 +251,7 @@ class ClientControllerTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"[{\"key\":\"a\",\"value\":1}]", "{\"value\":1}", "{\"key\":null,\"value\":1}",
-            "{\"key\":12,\"value\":1}", "{\"key\":\"missing\"}", "{\"key\":\"b\",\"value\":false}"})
+            "{\"key\":12,\"value\":1}", "{\"key\":\"missing\"}"})
     void singleQueryRequiresOneValidPair(String body) throws Exception {
         electLeader(node);
         var before = List.copyOf(node.getLogEntries());
@@ -241,10 +260,23 @@ class ClientControllerTests {
         verifyNoInteractions(network);
     }
 
-    @ParameterizedTest
-    @EnumSource(value = NodeStatus.class, names = {"FOLLOWER", "CANDIDATE"})
-    void nonLeaderRejectsBatch(NodeStatus role) throws Exception {
-        node.setStatus(role);
+    @Test
+    void followerReturnsBare307ForBothWriteEndpoints() throws Exception {
+        postJson("/query", "{\"key\":\"a\",\"value\":1}")
+                .andExpect(status().isTemporaryRedirect())
+                .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
+                .andExpect(content().string(""));
+        postJson("/add_entries", "{\"entries\":[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2}]}")
+                .andExpect(status().isTemporaryRedirect())
+                .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
+                .andExpect(content().string(""));
+        assertTrue(node.getLogEntries().isEmpty());
+        verifyNoInteractions(network);
+    }
+
+    @Test
+    void candidateRejectsBatch() throws Exception {
+        node.becomeCandidate();
         postJson("/add_entries", "{\"entries\":[{\"key\":\"a\",\"value\":1}]}")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.applied").value(false));

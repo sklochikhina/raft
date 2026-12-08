@@ -14,9 +14,9 @@ public record HashtablePostInput(
         if (value == null) {
             throw new IllegalArgumentException("value is required");
         }
-        if (!(value.isString() || value.isNumber() || value.isArray()
+        if (!(value.isString() || value.isNumber() || value.isBoolean() || value.isArray()
                 || value.isObject() || value.isNull())) {
-            throw new IllegalArgumentException("value must be a string, number, array, object or null");
+            throw new IllegalArgumentException("value must be a string, number, boolean, array, object or null");
         }
     }
 

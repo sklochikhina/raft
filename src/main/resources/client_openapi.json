@@ -21,6 +21,7 @@
         },
         "responses": {
           "200": {"$ref": "#/components/responses/Applied"},
+          "307": {"$ref": "#/components/responses/FollowerWrite"},
           "409": {"$ref": "#/components/responses/NotLeader"},
           "422": {"$ref": "#/components/responses/InvalidWrite"},
           "503": {"$ref": "#/components/responses/Interrupted"},
@@ -83,6 +84,7 @@
         },
         "responses": {
           "200": {"$ref": "#/components/responses/Applied"},
+          "307": {"$ref": "#/components/responses/FollowerWrite"},
           "409": {"$ref": "#/components/responses/NotLeader"},
           "422": {"$ref": "#/components/responses/InvalidWrite"},
           "503": {"$ref": "#/components/responses/Interrupted"},
@@ -120,8 +122,11 @@
         "description": "Весь запрос зафиксирован и применён у лидера.",
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
       },
+      "FollowerWrite": {
+        "description": "Запрос получен follower. Ответ без тела и заголовка Location."
+      },
       "NotLeader": {
-        "description": "Узел получил запрос вне роли лидера либо потерял лидерство или записи во время ожидания.",
+        "description": "Запрос получен кандидатом либо узел потерял лидерство или записи во время ожидания.",
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddEntriesResponse"}}}
       },
       "InvalidWrite": {
@@ -197,6 +202,9 @@
                 "type": "number"
               },
               {
+                "type": "boolean"
+              },
+              {
                 "items": {},
                 "type": "array"
               },
@@ -228,6 +236,9 @@
               },
               {
                 "type": "number"
+              },
+              {
+                "type": "boolean"
               },
               {
                 "items": {},
