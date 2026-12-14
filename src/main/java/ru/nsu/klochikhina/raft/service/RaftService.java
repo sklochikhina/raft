@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 @Service
 @RequiredArgsConstructor
@@ -200,14 +201,31 @@ public class RaftService {
         return addEntries(List.of(command), HttpStatus.TEMPORARY_REDIRECT);
     }
 
+    Optional<AddEntriesResponse> submitLease(BiFunction<Long, Long, Command> newCommand) {
+        LogEntry entry;
+        synchronized (raftNode) {
+            if (raftNode.getStatus() != NodeStatus.LEADER) {
+                return Optional.of(new AddEntriesResponse(HttpStatus.TEMPORARY_REDIRECT, false, false, List.of()));
+            }
+
+            long term = raftNode.getCurrentTerm().get();
+            if (raftNode.getLogTerm(raftNode.getLastApplied()) != term) {
+                return Optional.empty();
+            }
+
+            long elapsedNanos = System.nanoTime() - raftNode.getLeaderSinceNanos();
+            Command command = newCommand.apply(term, elapsedNanos);
+            entry = appendCommands(List.of(command), term);
+        }
+        return Optional.of(replicateAndAwait(1, entry));
+    }
+
     private AddEntriesResponse addEntries(List<? extends Command> entries, HttpStatus candidateStatus) {
         if (entries == null || entries.isEmpty() || entries.stream().anyMatch(Objects::isNull)) {
             return new AddEntriesResponse(HttpStatus.BAD_REQUEST, false, false, List.of());
         }
 
         List<Command> commands = List.copyOf(entries);
-        long requestTerm;
-        int lastIndex;
         LogEntry lastEntry;
         synchronized (raftNode) {
             if (raftNode.getStatus() == NodeStatus.FOLLOWER) {
@@ -217,27 +235,31 @@ public class RaftService {
                 return new AddEntriesResponse(candidateStatus, false, false, List.of());
             }
 
-            requestTerm = raftNode.getCurrentTerm().get();
-            List<LogEntry> batch = new ArrayList<>(commands.size());
-            int index = raftNode.getLastLogIndex() + 1;
-            for (Command command : commands) {
-                batch.add(new LogEntry(index++, requestTerm, command));
-            }
-            raftNode.getLogEntries().addAll(batch);
-            lastIndex = raftNode.getLastLogIndex();
-            lastEntry = batch.getLast();
+            lastEntry = appendCommands(commands, raftNode.getCurrentTerm().get());
         }
+        return replicateAndAwait(commands.size(), lastEntry);
+    }
 
+    private LogEntry appendCommands(List<? extends Command> commands, long term) {
+        List<LogEntry> batch = new ArrayList<>(commands.size());
+        int index = raftNode.getLastLogIndex() + 1;
+        for (Command command : commands) {
+            batch.add(new LogEntry(index++, term, command));
+        }
+        raftNode.getLogEntries().addAll(batch);
+        return batch.getLast();
+    }
+
+    private AddEntriesResponse replicateAndAwait(int count, LogEntry lastEntry) {
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(raftNode.getClusterProperties().getCommitTimeout());
 
         replicationService.replicateLog();
-        int firstIndex = lastIndex - commands.size() + 1;
-        return awaitApplication(firstIndex, lastIndex, lastEntry, requestTerm, deadline);
+        return awaitApplication(lastEntry.index() - count + 1, lastEntry, deadline);
     }
 
-    private AddEntriesResponse awaitApplication(int firstIndex, int lastIndex, LogEntry lastEntry,
-                                                long requestTerm, long deadline) {
+    private AddEntriesResponse awaitApplication(int firstIndex, LogEntry lastEntry, long deadline) {
+        int lastIndex = lastEntry.index();
         synchronized (raftNode) {
             while (true) {
                 boolean sameEntry = raftNode.getLastLogIndex() >= lastIndex
@@ -250,7 +272,7 @@ public class RaftService {
                 }
 
                 if (!sameEntry || raftNode.getStatus() != NodeStatus.LEADER
-                        || raftNode.getCurrentTerm().get() != requestTerm) {
+                        || raftNode.getCurrentTerm().get() != lastEntry.term()) {
                     return new AddEntriesResponse(HttpStatus.CONFLICT, committed, false, List.of());
                 }
 

@@ -28,7 +28,7 @@ public class ApplyService {
                 LogEntry entry = raftNode.getLogEntries().get(index - 1);
                 JsonNode result;
                 try {
-                    result = stateMachine.apply(entry.command());
+                    result = stateMachine.apply(entry);
                 } catch (RuntimeException e) {
                     log.error("[Node {}]: Failed to apply entry: index={}, term={}",
                             raftNode.getConfig().getNodeId(), index, entry.term(), e);

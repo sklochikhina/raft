@@ -32,6 +32,7 @@ public class RaftNode {
     private final AtomicLong currentTerm = new AtomicLong(0L);
     private volatile Integer votedFor;
     private Integer leaderId;
+    private long leaderSinceNanos;
 
     private List<LogEntry> logEntries;
     private int commitIndex;
@@ -117,6 +118,7 @@ public class RaftNode {
         }
 
         leaderId = config.getNodeId();
+        leaderSinceNanos = System.nanoTime();
         status = NodeStatus.LEADER;
         log.info("[Node {}]: Became LEADER for term {}", config.getNodeId(), currentTerm.get());
     }

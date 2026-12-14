@@ -31,9 +31,9 @@ class ApplyServiceTests {
         node.setCommitIndex(2);
         KeyValueStateMachine machine = new KeyValueStateMachine();
         List<Command> applied = new ArrayList<>();
-        ApplyService service = new ApplyService(node, command -> {
-            applied.add(command);
-            return machine.apply(command);
+        ApplyService service = new ApplyService(node, entry -> {
+            applied.add(entry.command());
+            return machine.apply(entry);
         });
 
         try (LogCapture capture = new LogCapture(ApplyService.class, Level.DEBUG)) {
@@ -98,12 +98,12 @@ class ApplyServiceTests {
         List<Command> commands = new ArrayList<>();
         AtomicBoolean fail = new AtomicBoolean(true);
         var kv = new KeyValueStateMachine();
-        StateMachine machine = command -> {
-            if (command.equals(put("B")) && fail.get()) {
+        StateMachine machine = entry -> {
+            if (entry.command().equals(put("B")) && fail.get()) {
                 throw new IllegalStateException("temporary failure");
             }
-            commands.add(command);
-            return kv.apply(command);
+            commands.add(entry.command());
+            return kv.apply(entry);
         };
         ApplyService service = new ApplyService(node, machine);
 

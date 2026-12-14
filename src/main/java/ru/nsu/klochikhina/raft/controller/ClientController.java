@@ -10,6 +10,8 @@ import ru.nsu.klochikhina.raft.dto.AddEntriesResponse;
 import ru.nsu.klochikhina.raft.dto.HashtableCasInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostOutput;
+import ru.nsu.klochikhina.raft.dto.LockInput;
+import ru.nsu.klochikhina.raft.dto.ReleaseInput;
 import ru.nsu.klochikhina.raft.service.ClientService;
 
 import java.util.List;
@@ -33,6 +35,16 @@ public class ClientController {
     @PostMapping("/cas")
     public ResponseEntity<?> compareAndSwap(@RequestBody HashtableCasInput request) {
         return clientService.compareAndSwap(request);
+    }
+
+    @PostMapping("/lock")
+    public ResponseEntity<?> lock(@RequestBody LockInput request) {
+        return clientService.lock(request);
+    }
+
+    @PostMapping("/release")
+    public ResponseEntity<?> release(@RequestBody ReleaseInput request) {
+        return clientService.release(request);
     }
 
     @GetMapping("/query")

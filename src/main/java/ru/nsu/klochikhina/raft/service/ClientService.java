@@ -10,15 +10,19 @@ import ru.nsu.klochikhina.raft.dto.CommandResult;
 import ru.nsu.klochikhina.raft.dto.HashtableCasInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostOutput;
-import ru.nsu.klochikhina.raft.model.Command;
+import ru.nsu.klochikhina.raft.dto.LockInput;
+import ru.nsu.klochikhina.raft.dto.ReleaseInput;
+import ru.nsu.klochikhina.raft.model.AcquireLease;
 import ru.nsu.klochikhina.raft.model.CompareAndSwap;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.model.Put;
+import ru.nsu.klochikhina.raft.model.ReleaseLease;
 import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 
 @Service
@@ -36,23 +40,51 @@ public class ClientService {
     }
 
     public ResponseEntity<?> put(HashtablePostInput input) {
-        return writeCommand(new Put(input.key(), input.value()), "/query", this::appliedWrite);
+        var response = raftService.submitCommand(new Put(input.key(), input.value()));
+        return writeResponse(response, "/query", this::appliedWrite);
     }
 
     public ResponseEntity<?> compareAndSwap(HashtableCasInput input) {
-        return writeCommand(new CompareAndSwap(input.key(), input.expected(), input.newValue()),
-                "/cas", this::casResult);
+        var response = raftService.submitCommand(new CompareAndSwap(input.key(), input.expected(), input.newValue()));
+        return writeResponse(response, "/cas", this::casResult);
     }
 
-    private ResponseEntity<?> writeCommand(Command command, String path,
-                                            Function<CommandResult, ResponseEntity<?>> applied) {
-        AddEntriesResponse response = raftService.submitCommand(command);
+    public ResponseEntity<?> lock(LockInput input) {
+        var response = raftService.submitLease((term, elapsedNanos) ->
+                new AcquireLease(input.key(), input.ownerId(), input.ttlNanos(), term, elapsedNanos));
+        return leaseResponse(response, "/lock");
+    }
+
+    public ResponseEntity<?> release(ReleaseInput input) {
+        var response = raftService.submitLease((_, elapsedNanos) ->
+                new ReleaseLease(input.key(), input.ownerId(), stateMachine.leaseVersion(input.key()), elapsedNanos));
+        return leaseResponse(response, "/release");
+    }
+
+    private ResponseEntity<?> leaseResponse(Optional<AddEntriesResponse> response, String path) {
+        if (response.isEmpty()) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, "leader_not_ready");
+        }
+        return writeResponse(response.get(), path, this::leaseResult);
+    }
+
+    private ResponseEntity<?> writeResponse(AddEntriesResponse response, String path,
+                                             Function<CommandResult, ResponseEntity<?>> applied) {
         return switch (response.status()) {
             case OK -> applied.apply(response.results().getFirst());
             case TEMPORARY_REDIRECT -> redirectToLeader(path, null);
             case CONFLICT -> error(HttpStatus.CONFLICT, "entry_lost");
             case GATEWAY_TIMEOUT, SERVICE_UNAVAILABLE -> error(HttpStatus.SERVICE_UNAVAILABLE, "apply_timeout");
             default -> throw new IllegalStateException("Unexpected Raft status: " + response.status());
+        };
+    }
+
+    private ResponseEntity<?> leaseResult(CommandResult result) {
+        String outcome = result.result().stringValue();
+        return switch (outcome) {
+            case "acquired", "released" -> appliedWrite(result);
+            case "lease_held", "owner_retired", "lease_changed" -> error(HttpStatus.PRECONDITION_FAILED, outcome);
+            default -> throw new IllegalStateException("Unexpected lease result: " + result.result());
         };
     }
 

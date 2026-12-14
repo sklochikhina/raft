@@ -325,11 +325,11 @@ class RaftServiceTests {
         when(network.sendAppendEntries(any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(new AppendEntriesResponse(true, 1)));
         var machine = new KeyValueStateMachine();
-        ApplyService failingApplication = new ApplyService(raftNode, command -> {
-            if (command instanceof Put) {
+        ApplyService failingApplication = new ApplyService(raftNode, entry -> {
+            if (entry.command() instanceof Put) {
                 throw new IllegalStateException("state machine unavailable");
             }
-            return machine.apply(command);
+            return machine.apply(entry);
         });
         RaftService service = new RaftService(raftNode,
                 new ReplicationService(raftNode, network, failingApplication), failingApplication);

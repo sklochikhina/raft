@@ -334,6 +334,238 @@
         }
       }
     },
+    "/lock": {
+      "post": {
+        "tags": [
+          "Аренда"
+        ],
+        "summary": "Захватить или продлить аренду",
+        "description": "TTL в секундах. Свободный ключ захватывается, действующая аренда того же владельца получает новый TTL. 200 — запись применена. См. правила дедлайнов выше.",
+        "operationId": "acquireLease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LockInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HashtableWriteOutput"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Запрос не выполнен этим узлом. Повторите тот же метод и тело по Location.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Применение не подтверждено (entry_lost). Не считайте операцию успешной.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "entry_lost"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "leader_unknown / leader_not_ready: команда не принята; apply_timeout: исход неизвестен. Не повторять POST автоматически.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "apply_timeout"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "lease_held: занят другим владельцем; owner_retired: истёкший или освобождённый токен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "lease_held"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release": {
+      "post": {
+        "tags": [
+          "Аренда"
+        ],
+        "summary": "Освободить свою аренду",
+        "description": "200 — освобождение применено. Повтор не идемпотентен по статусу ответа.",
+        "operationId": "releaseLease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HashtableWriteOutput"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Запрос не выполнен этим узлом. Повторите тот же метод и тело по Location.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Применение не подтверждено (entry_lost). Не считайте операцию успешной.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "entry_lost"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "leader_unknown / leader_not_ready: команда не принята; apply_timeout: исход неизвестен. Не повторять POST автоматически.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "apply_timeout"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "owner_retired: нет действующей аренды этого владельца; lease_changed: версия изменилась, освобождение не выполнено.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "owner_retired"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/add_entries": {
       "post": {
         "summary": "Добавить пакет команд",
@@ -558,6 +790,58 @@
         "required": ["key", "value"],
         "title": "HashtablePostOutput",
         "description": "Ответ на чтение ключа и элемент списка лога (GET /query, GET /log)."
+      },
+      "LockInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Key",
+            "description": "Имя блокировки, независимо от одноимённого KV-ключа."
+          },
+          "owner_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "Уникальный токен одного захвата. Используйте тот же токен только для продления или освобождения этой аренды."
+          },
+          "ttl": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Ttl",
+            "description": "TTL в секундах, максимум сутки"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "owner_id",
+          "ttl"
+        ],
+        "title": "LockInput"
+      },
+      "ReleaseInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Key",
+            "description": "Имя блокировки, независимо от одноимённого KV-ключа."
+          },
+          "owner_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "Уникальный токен одного захвата. Используйте тот же токен только для продления или освобождения этой аренды."
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "owner_id"
+        ],
+        "title": "ReleaseInput"
       },
       "ValidationError": {
         "properties": {

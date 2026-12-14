@@ -15,10 +15,12 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.AppendEntries;
 import ru.nsu.klochikhina.raft.dto.AppendEntriesResponse;
+import ru.nsu.klochikhina.raft.model.AcquireLease;
 import ru.nsu.klochikhina.raft.model.CompareAndSwap;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 import ru.nsu.klochikhina.raft.model.Put;
+import ru.nsu.klochikhina.raft.model.ReleaseLease;
 import ru.nsu.klochikhina.raft.service.ApplyService;
 import ru.nsu.klochikhina.raft.service.ClientService;
 import ru.nsu.klochikhina.raft.service.NetworkService;
@@ -32,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -317,6 +320,229 @@ class ClientControllerTests {
         node.becomeCandidate();
         postJson("/cas", cas).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error").value("leader_unknown"));
+        verifyNoInteractions(network);
+    }
+
+    @Test
+    void onlyOneConcurrentLockRequestForTheSameKeySucceeds() throws Exception {
+        electLeader(node);
+        var replication = mock(ReplicationService.class);
+        var machine = new KeyValueStateMachine();
+        var application = new ApplyService(node, machine);
+        var raft = new RaftService(node, replication, application);
+        mvc = MockMvcBuilders.standaloneSetup(new ClientController(new ClientService(raft, machine)))
+                .setControllerAdvice(new ClientApiExceptionHandler())
+                .build();
+
+        node.setCommitIndex(1);
+        application.applyCommittedEntries();
+
+        CountDownLatch submitted = new CountDownLatch(2);
+        doAnswer(_ -> {
+            submitted.countDown();
+            return null;
+        }).when(replication).replicateLog();
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var alice = executor.submit(() -> postJson("/lock", """
+                    {"key":"worker","owner_id":"alice","ttl":30.5}
+                    """).andReturn().getResponse());
+            var bob = executor.submit(() -> postJson("/lock", """
+                    {"key":"worker","owner_id":"bob","ttl":30.5}
+                    """).andReturn().getResponse());
+
+            assertTrue(submitted.await(2, TimeUnit.SECONDS));
+            assertEquals(1, node.getLastApplied());
+            node.setCommitIndex(3);
+            application.applyCommittedEntries();
+
+            var aliceResponse = alice.get(2, TimeUnit.SECONDS);
+            var bobResponse = bob.get(2, TimeUnit.SECONDS);
+            var lease = assertInstanceOf(AcquireLease.class, node.getLogEntries().get(1).command());
+            boolean aliceWon = lease.ownerId().equals("alice");
+            var winner = aliceWon ? aliceResponse : bobResponse;
+            var loser = aliceWon ? bobResponse : aliceResponse;
+            assertEquals(200, winner.getStatus());
+            assertEquals(json.readTree("{\"leader_log_index\":2}"), json.readTree(winner.getContentAsByteArray()));
+            assertEquals(412, loser.getStatus());
+            assertEquals(json.readTree("{\"error\":\"lease_held\"}"), json.readTree(loser.getContentAsByteArray()));
+            assertEquals(3, node.getLastApplied());
+        }
+    }
+
+    @Test
+    void lockWaitsForTheLeadersNoOpAndCanRenewWithoutChangingKv() throws Exception {
+        setUpCluster(1);
+        electLeader(node);
+        String request = """
+                {"key":"worker","owner_id":"alice","ttl":30.5}
+                """;
+        postJson("/lock", request).andExpect(status().isServiceUnavailable())
+                .andExpect(content().json("{\"error\":\"leader_not_ready\"}", STRICT));
+        assertEquals(1, node.getLastLogIndex());
+
+        postJson("/query", """
+                {"key":"worker","value":"profile"}
+                """).andExpect(status().isOk());
+        postJson("/lock", request).andExpect(status().isOk())
+                .andExpect(content().json("{\"leader_log_index\":3}", STRICT));
+        var lock = assertInstanceOf(AcquireLease.class, node.getLogEntries().getLast().command());
+        assertEquals(30_500_000_000L, lock.ttlNanos());
+
+        postJson("/lock", """
+                {"key":"worker","owner_id":"alice","ttl":86400}
+                """).andExpect(status().isOk())
+                .andExpect(content().json("{\"leader_log_index\":4}", STRICT));
+        read("worker").andExpect(status().isOk())
+                .andExpect(content().json("{\"key\":\"worker\",\"value\":\"profile\"}", STRICT));
+    }
+
+    @Test
+    void followerRedirectsLockOnlyWhenItKnowsTheLeader() throws Exception {
+        String request = """
+                {"key":"worker","owner_id":"alice","ttl":30}
+                """;
+        postJson("/lock", request).andExpect(status().isServiceUnavailable())
+                .andExpect(content().json("{\"error\":\"leader_unknown\"}", STRICT));
+        postJson("/raft/append_entries", """
+                {"term":2,"leaderId":2,"prevLogIndex":0,"prevLogTerm":0,"entries":[],"leaderCommit":0}
+                """).andExpect(jsonPath("$.success").value(true));
+        postJson("/lock", request).andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION, "http://localhost:8082/lock"));
+        assertEquals(0, node.getLastLogIndex());
+        verifyNoInteractions(network);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"key\":\"\",\"owner_id\":\"a\",\"ttl\":1}",
+            "{\"key\":\"k\",\"owner_id\":\"\",\"ttl\":1}", "{\"key\":\"k\",\"owner_id\":1,\"ttl\":1}",
+            "{\"key\":\"k\",\"owner_id\":\"a\",\"ttl\":\"1\"}", "{\"key\":\"k\",\"owner_id\":\"a\",\"ttl\":0}",
+            "{\"key\":\"k\",\"owner_id\":\"a\",\"ttl\":86400.01}"})
+    void invalidLockRequestReturns422(String body) throws Exception {
+        postJson("/lock", body).andExpect(status().is(422))
+                .andExpect(jsonPath("$.detail[0].loc[0]").value("body"));
+        assertEquals(0, node.getLastLogIndex());
+        verifyNoInteractions(network);
+    }
+
+    @Test
+    void onlyTheOwnerCanReleaseAndAnotherOwnerCanAcquireImmediately() throws Exception {
+        setUpCluster(1);
+        electLeader(node);
+        postJson("/query", """
+                {"key":"worker","value":"profile"}
+                """).andExpect(status().isOk());
+        String aliceLock = """
+                {"key":"worker","owner_id":"alice","ttl":30}
+                """;
+        String bobLock = """
+                {"key":"worker","owner_id":"bob","ttl":30}
+                """;
+        String aliceRelease = """
+                {"key":"worker","owner_id":"alice"}
+                """;
+        postJson("/lock", aliceLock).andExpect(status().isOk())
+                .andExpect(content().json("{\"leader_log_index\":3}", STRICT));
+
+        postJson("/release", """
+                {"key":"worker","owner_id":"bob"}
+                """).andExpect(status().isPreconditionFailed())
+                .andExpect(content().json("{\"error\":\"owner_retired\"}", STRICT));
+        postJson("/lock", bobLock).andExpect(status().isPreconditionFailed())
+                .andExpect(content().json("{\"error\":\"lease_held\"}", STRICT));
+
+        postJson("/release", aliceRelease).andExpect(status().isOk())
+                .andExpect(content().json("{\"leader_log_index\":6}", STRICT));
+        var release = assertInstanceOf(ReleaseLease.class, node.getLogEntries().getLast().command());
+        assertEquals(3, release.expectedVersion());
+        assertEquals(6, node.getLastApplied());
+        postJson("/lock", bobLock).andExpect(status().isOk())
+                .andExpect(content().json("{\"leader_log_index\":7}", STRICT));
+        postJson("/release", aliceRelease).andExpect(status().isPreconditionFailed())
+                .andExpect(content().json("{\"error\":\"owner_retired\"}", STRICT));
+        postJson("/lock", aliceLock).andExpect(status().isPreconditionFailed())
+                .andExpect(content().json("{\"error\":\"owner_retired\"}", STRICT));
+        read("worker").andExpect(status().isOk())
+                .andExpect(content().json("{\"key\":\"worker\",\"value\":\"profile\"}", STRICT));
+    }
+
+    @Test
+    void pendingRenewalPreventsReleaseOfTheOldLeaseVersion() throws Exception {
+        electLeader(node);
+        var replication = mock(ReplicationService.class);
+        var machine = new KeyValueStateMachine();
+        var application = new ApplyService(node, machine);
+        var raft = new RaftService(node, replication, application);
+        mvc = MockMvcBuilders.standaloneSetup(new ClientController(new ClientService(raft, machine)))
+                .setControllerAdvice(new ClientApiExceptionHandler())
+                .build();
+
+        node.setCommitIndex(1);
+        application.applyCommittedEntries();
+        doAnswer(_ -> {
+            node.setCommitIndex(node.getLastLogIndex());
+            application.applyCommittedEntries();
+            return null;
+        }).when(replication).replicateLog();
+        String lease = """
+                {"key":"worker","owner_id":"alice","ttl":30}
+                """;
+        postJson("/lock", lease).andExpect(status().isOk());
+
+        Semaphore submitted = new Semaphore(0);
+        doAnswer(_ -> {
+            submitted.release();
+            return null;
+        }).when(replication).replicateLog();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var renewal = executor.submit(() -> postJson("/lock", lease)
+                    .andExpect(status().isOk())
+                    .andExpect(content().json("{\"leader_log_index\":3}", STRICT)));
+            assertTrue(submitted.tryAcquire(2, TimeUnit.SECONDS));
+            var release = executor.submit(() -> postJson("/release", """
+                    {"key":"worker","owner_id":"alice"}
+                    """).andExpect(status().isPreconditionFailed())
+                    .andExpect(content().json("{\"error\":\"lease_changed\"}", STRICT)));
+            assertTrue(submitted.tryAcquire(2, TimeUnit.SECONDS));
+
+            var command = assertInstanceOf(ReleaseLease.class, node.getLogEntries().getLast().command());
+            assertEquals(2, command.expectedVersion());
+            node.setCommitIndex(4);
+            application.applyCommittedEntries();
+
+            renewal.get(2, TimeUnit.SECONDS);
+            release.get(2, TimeUnit.SECONDS);
+            assertEquals(3, machine.leaseVersion("worker"));
+        }
+    }
+
+    @Test
+    void releaseRedirectsToAKnownLeaderAndWaitsForNoOpOnANewLeader() throws Exception {
+        String request = """
+                {"key":"worker","owner_id":"alice"}
+                """;
+        postJson("/release", request).andExpect(status().isServiceUnavailable())
+                .andExpect(content().json("{\"error\":\"leader_unknown\"}", STRICT));
+        postJson("/raft/append_entries", """
+                {"term":2,"leaderId":2,"prevLogIndex":0,"prevLogTerm":0,"entries":[],"leaderCommit":0}
+                """).andExpect(jsonPath("$.success").value(true));
+        postJson("/release", request).andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION, "http://localhost:8082/release"));
+
+        electLeader(node);
+        postJson("/release", request).andExpect(status().isServiceUnavailable())
+                .andExpect(content().json("{\"error\":\"leader_not_ready\"}", STRICT));
+        assertEquals(1, node.getLastLogIndex());
+        verifyNoInteractions(network);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"key\":\"\",\"owner_id\":\"a\"}", "{\"key\":\"k\"}",
+            "{\"key\":\"k\",\"owner_id\":\"\"}", "{\"key\":\"k\",\"owner_id\":1}"})
+    void invalidReleaseRequestReturns422(String body) throws Exception {
+        postJson("/release", body).andExpect(status().is(422))
+                .andExpect(jsonPath("$.detail[0].loc[0]").value("body"));
+        assertEquals(0, node.getLastLogIndex());
         verifyNoInteractions(network);
     }
 
