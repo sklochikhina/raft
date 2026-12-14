@@ -43,12 +43,15 @@ def record(name, **values):
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
-def request(node_id, path='/raft/status', body=None):
+def request(node_id, path='/raft/status', body=None, *, expected_node=None):
     data = None if body is None else json.dumps(body).encode('utf-8')
     req = urllib.request.Request(f'http://localhost:{args.base_port + node_id}{path}', data=data,
                                  headers={'Content-Type': 'application/json'} if data is not None else {})
     try:
         with HTTP.open(req, timeout=10) as response:
+            if expected_node is not None:
+                expected_port = args.base_port + expected_node
+                assert urllib.parse.urlparse(response.url).port == expected_port, (req.full_url, response.url)
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         body = error.read()
@@ -138,26 +141,26 @@ def add(leader, commands, *, single=False):
     if single:
         command, = commands
         code, body = request(leader, '/query', command)
+        assert code == 200 and body == {'leader_log_index': LAST_LOG_INDEX + 1}, (code, body)
     else:
         code, body = request(leader, '/add_entries', {'entries': commands})
-    assert code == 200, (code, body)
-    assert body['committed'] is True and body['applied'] is True, (code, body)
-    assert body['results'] == [
-        {'index': LAST_LOG_INDEX + offset + 1, 'result': command}
-        for offset, command in enumerate(commands)
-    ], body
+        assert code == 200 and body['committed'] is True and body['applied'] is True, (code, body)
+        assert body['results'] == [
+            {'index': LAST_LOG_INDEX + offset + 1, 'result': command}
+            for offset, command in enumerate(commands)
+        ], body
     LAST_LOG_INDEX += len(commands)
     return code
 
 
-def verify_reads(node_ids, commands):
+def verify_reads(node_ids, commands, leader):
     latest = {pair['key']: pair for pair in commands}
     for node_id in node_ids:
         for key, expected in latest.items():
             path = '/query?' + urllib.parse.urlencode({'key': key})
-            code, body = request(node_id, path)
+            code, body = request(node_id, path, expected_node=leader)
             assert code == 200 and body == expected, (node_id, key, code, body, expected)
-    record('kv_reads_verified', nodes=list(node_ids), keys_per_node=len(latest))
+    record('kv_reads_verified', nodes=list(node_ids), leader=leader, keys_per_node=len(latest))
 
 
 def start(node_id):
@@ -239,7 +242,7 @@ def main():
            first_observation=summary(initial_restarted), after_http_ready_seconds=round(elapsed - ready_at, 4),
            including_startup_seconds=round(elapsed - began, 4),
            nodes={i: summary(s) for i, s in recovered.items()})
-    verify_reads([restarted], commands)
+    verify_reads([restarted], commands, leader)
 
     latencies = []
     codes = {}
@@ -264,7 +267,7 @@ def main():
                        'p95': round(sorted_latencies[int(0.95 * (len(latencies) - 1))] * 1000, 3),
                        'max': round(max(latencies) * 1000, 3)},
            nodes={i: summary(s) for i, s in final.items()})
-    verify_reads(final.keys(), commands)
+    verify_reads(final.keys(), commands, leader)
     for instance in INSTANCES:
         if instance['process'].poll() is None:
             instance['expected_commit_index'] = LAST_LOG_INDEX

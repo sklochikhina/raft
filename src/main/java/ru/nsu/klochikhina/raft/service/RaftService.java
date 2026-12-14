@@ -58,6 +58,10 @@ public class RaftService {
         }
     }
 
+    boolean isLeader() {
+        return raftNode.getStatus() == NodeStatus.LEADER;
+    }
+
     Optional<NodeInfo> knownLeader() {
         synchronized (raftNode) {
             Integer leaderId = raftNode.getLeaderId();

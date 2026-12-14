@@ -121,16 +121,17 @@ class ClientControllerTests {
     }
 
     @Test
-    void singleQueryReturnsResultAfterApplicationOnSingleNode() throws Exception {
+    void singleQueryReturnsLogIndexAfterApplicationOnSingleNode() throws Exception {
         setUpCluster(1);
         electLeader(node);
         postJson("/query", """
                 {"key":"profile","value":{"name":"Софья"}}
                 """)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.applied").value(true))
-                .andExpect(jsonPath("$.results.length()").value(1))
-                .andExpect(jsonPath("$.results[0].result.value.name").value("Софья"));
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(content().json("""
+                        {"leader_log_index":2}
+                        """, STRICT));
         assertEquals(2, node.getLastApplied());
         read("profile").andExpect(status().isOk()).andExpect(content().json("""
                 {"key":"profile","value":{"name":"Софья"}}
@@ -141,7 +142,10 @@ class ClientControllerTests {
     void aStoredJsonNullAndAnUnknownKeyGiveDifferentResponses() throws Exception {
         setUpCluster(1);
         electLeader(node);
-        read(" ").andExpect(status().isNotFound());
+        read(" ").andExpect(status().isNotFound())
+                .andExpect(content().json("""
+                        {"error":"not_found"}
+                        """, STRICT));
 
         postJson("/query", """
                 {"key":" ","value":null}
@@ -150,7 +154,10 @@ class ClientControllerTests {
         read(" ").andExpect(status().isOk()).andExpect(content().json("""
                 {"key":" ","value":null}
                 """, STRICT));
-        read("unknown").andExpect(status().isNotFound());
+        read("unknown").andExpect(status().isNotFound())
+                .andExpect(content().json("""
+                        {"error":"not_found"}
+                        """, STRICT));
     }
 
     @ParameterizedTest
@@ -163,9 +170,9 @@ class ClientControllerTests {
                 """.formatted(value, value);
 
         postJson("/query", pair).andExpect(status().isOk())
-                .andExpect(jsonPath("$.committed").value(true))
-                .andExpect(jsonPath("$.applied").value(true))
-                .andExpect(jsonPath("$.results[0].result.value").value(value));
+                .andExpect(content().json("""
+                        {"leader_log_index":2}
+                        """, STRICT));
 
         read("catalog:bool_" + value).andExpect(status().isOk())
                 .andExpect(content().json(pair, STRICT));
@@ -362,22 +369,81 @@ class ClientControllerTests {
     }
 
     @Test
-    void followerReadsPreviousValueUntilLeaderCommitsTheOverwrite() throws Exception {
+    void followerRedirectsBothQueryMethodsToTheLeader() throws Exception {
         postJson("/raft/append_entries", """
                 {"term":2,"leaderId":2,"prevLogIndex":0,"prevLogTerm":0,"leaderCommit":1,
-                 "entries":[
-                   {"index":1,"term":2,"command":{"type":"put","key":"city","value":"Омск"}},
-                   {"index":2,"term":2,"command":{"type":"put","key":"city","value":"Томск"}}]}
+                 "entries":[{"index":1,"term":2,"command":{"type":"put","key":"city","value":"Омск"}}]}
                 """).andExpect(jsonPath("$.success").value(true));
         assertEquals(NodeStatus.FOLLOWER, node.getStatus());
-        assertEquals(2, node.getLastLogIndex());
-        read("city").andExpect(status().isOk()).andExpect(jsonPath("$.value").value("Омск"));
+        assertEquals(1, node.getLastApplied());
 
-        postJson("/raft/append_entries", """
-                {"term":2,"leaderId":2,"prevLogIndex":2,"prevLogTerm":2,"entries":[],"leaderCommit":2}
-                """).andExpect(jsonPath("$.success").value(true));
-        read("city").andExpect(status().isOk()).andExpect(jsonPath("$.value").value("Томск"));
+        read("city").andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION, "http://localhost:8082/query?key=city"))
+                .andExpect(content().string(""));
+        read("a +&=/?#é").andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION,
+                        "http://localhost:8082/query?key=a%20%2B%26%3D%2F%3F%23%C3%A9"));
+        postJson("/query", """
+                {"key":"city","value":"Томск"}
+                """).andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION, "http://localhost:8082/query"))
+                .andExpect(content().string(""));
+        assertEquals(1, node.getLastLogIndex());
         verifyNoInteractions(network);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void bothQueryMethodsReportAnUnknownLeader(boolean candidate) throws Exception {
+        if (candidate) {
+            node.becomeCandidate();
+        }
+        String error = """
+                {"error":"leader_unknown"}
+                """;
+        read("city").andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
+                .andExpect(content().json(error, STRICT));
+        postJson("/query", """
+                {"key":"city","value":"Омск"}
+                """).andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
+                .andExpect(content().json(error, STRICT));
+        assertTrue(node.getLogEntries().isEmpty());
+        verifyNoInteractions(network);
+    }
+
+    @Test
+    void singleQueryReportsEntryLostWhenLeadershipChangesBeforeApplication() throws Exception {
+        electLeader(node);
+        when(network.sendAppendEntries(any(), any())).thenAnswer(_ -> {
+            node.becomeFollower(2);
+            return CompletableFuture.completedFuture(new AppendEntriesResponse(false, 2));
+        });
+
+        postJson("/query", """
+                {"key":"city","value":"Омск"}
+                """).andExpect(status().isConflict()).andExpect(content().json("""
+                        {"error":"entry_lost"}
+                        """, STRICT));
+        assertEquals(2, node.getLastLogIndex());
+        assertEquals(0, node.getLastApplied());
+    }
+
+    @Test
+    void singleQueryReportsApplyTimeoutWhenThereIsNoMajority() throws Exception {
+        electLeader(node);
+        node.getClusterProperties().setCommitTimeout(25);
+        when(network.sendAppendEntries(any(), any())).thenAnswer(_ -> new CompletableFuture<>());
+
+        postJson("/query", """
+                {"key":"pending","value":null}
+                """).andExpect(status().isServiceUnavailable()).andExpect(content().json("""
+                        {"error":"apply_timeout"}
+                        """, STRICT));
+        assertEquals(2, node.getLastLogIndex());
+        assertEquals(0, node.getLastApplied());
+        read("pending").andExpect(status().isNotFound());
     }
 
     @ParameterizedTest
@@ -408,11 +474,7 @@ class ClientControllerTests {
     }
 
     @Test
-    void followerReturnsBare307ForBothWriteEndpoints() throws Exception {
-        postJson("/query", "{\"key\":\"a\",\"value\":1}")
-                .andExpect(status().isTemporaryRedirect())
-                .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
-                .andExpect(content().string(""));
+    void followerReturnsBare307ForBatchWrite() throws Exception {
         postJson("/add_entries", "{\"entries\":[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2}]}")
                 .andExpect(status().isTemporaryRedirect())
                 .andExpect(header().doesNotExist(HttpHeaders.LOCATION))

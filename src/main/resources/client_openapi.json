@@ -7,7 +7,11 @@
   "paths": {
     "/query": {
       "post": {
-        "summary": "Post",
+        "tags": [
+          "KV"
+        ],
+        "summary": "Записать значение",
+        "description": "Безусловная запись. 200 возвращает индекс применённой записи.",
         "operationId": "post_query_post",
         "requestBody": {
           "required": true,
@@ -20,18 +24,88 @@
           }
         },
         "responses": {
-          "200": {"$ref": "#/components/responses/Applied"},
-          "307": {"$ref": "#/components/responses/FollowerWrite"},
-          "409": {"$ref": "#/components/responses/NotLeader"},
-          "422": {"$ref": "#/components/responses/InvalidWrite"},
-          "503": {"$ref": "#/components/responses/Interrupted"},
-          "504": {"$ref": "#/components/responses/WriteTimeout"}
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HashtableWriteOutput"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Запрос не выполнен этим узлом. Повторите тот же метод и тело по Location.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Применение не подтверждено (entry_lost). Не считайте операцию успешной.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "error": "entry_lost"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "leader_unknown: запрос не принят; apply_timeout: результат неизвестен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "error": "apply_timeout"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
         }
       },
       "get": {
-        "summary": "Get",
+        "tags": [
+          "KV"
+        ],
+        "summary": "Прочитать значение",
+        "description": "Линеаризуемое чтение не гарантируется: при разбиении сети значение может быть устаревшим. Сохранённый null возвращается с 200, отсутствие ключа — с 404.",
         "operationId": "get_query_get",
-        "description": "Возвращает последнее значение, применённое на этом узле. Отстающий follower может вернуть более раннее значение.",
         "parameters": [
           {
             "name": "key",
@@ -57,7 +131,59 @@
               }
             }
           },
-          "404": {"description": "На этом узле ещё не применялся Put с таким ключом."},
+          "307": {
+            "description": "Запрос не выполнен этим узлом. Повторите тот же метод и тело по Location.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ключ отсутствует. Это не JSON null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Узел не знает лидера.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "error": "leader_unknown"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {

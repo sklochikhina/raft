@@ -10,6 +10,7 @@ import ru.nsu.klochikhina.raft.dto.CommandResult;
 import ru.nsu.klochikhina.raft.dto.HashtableCasInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostOutput;
+import ru.nsu.klochikhina.raft.model.Command;
 import ru.nsu.klochikhina.raft.model.CompareAndSwap;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.model.Put;
@@ -18,7 +19,7 @@ import ru.nsu.klochikhina.raft.statemachine.KeyValueStateMachine;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.function.Function;
 
 @Service
 @RequiredArgsConstructor
@@ -34,40 +35,54 @@ public class ClientService {
         return raftService.addEntries(commands);
     }
 
+    public ResponseEntity<?> put(HashtablePostInput input) {
+        return writeCommand(new Put(input.key(), input.value()), "/query", this::appliedWrite);
+    }
+
     public ResponseEntity<?> compareAndSwap(HashtableCasInput input) {
-        AddEntriesResponse response = raftService.submitCommand(
-                new CompareAndSwap(input.key(), input.expected(), input.newValue()));
+        return writeCommand(new CompareAndSwap(input.key(), input.expected(), input.newValue()),
+                "/cas", this::casResult);
+    }
+
+    private ResponseEntity<?> writeCommand(Command command, String path,
+                                            Function<CommandResult, ResponseEntity<?>> applied) {
+        AddEntriesResponse response = raftService.submitCommand(command);
         return switch (response.status()) {
-            case OK -> casResult(response.results().getFirst());
-            case TEMPORARY_REDIRECT -> redirectToLeader();
+            case OK -> applied.apply(response.results().getFirst());
+            case TEMPORARY_REDIRECT -> redirectToLeader(path, null);
             case CONFLICT -> error(HttpStatus.CONFLICT, "entry_lost");
             case GATEWAY_TIMEOUT, SERVICE_UNAVAILABLE -> error(HttpStatus.SERVICE_UNAVAILABLE, "apply_timeout");
             default -> throw new IllegalStateException("Unexpected Raft status: " + response.status());
         };
     }
 
+    private ResponseEntity<Map<String, Integer>> appliedWrite(CommandResult result) {
+        return ResponseEntity.ok(Map.of("leader_log_index", result.index()));
+    }
+
     private ResponseEntity<?> casResult(CommandResult result) {
         return switch (result.result().stringValue()) {
-            case "swapped" -> ResponseEntity.ok(Map.of("leader_log_index", result.index()));
+            case "swapped" -> appliedWrite(result);
             case "not_found" -> error(HttpStatus.NOT_FOUND, "not_found");
             case "mismatch" -> error(HttpStatus.PRECONDITION_FAILED, "mismatch");
             default -> throw new IllegalStateException("Unexpected CAS result: " + result.result());
         };
     }
 
-    private ResponseEntity<?> redirectToLeader() {
+    private ResponseEntity<?> redirectToLeader(String path, String key) {
         var leader = raftService.knownLeader().orElse(null);
         if (leader == null) {
             return error(HttpStatus.SERVICE_UNAVAILABLE, "leader_unknown");
         }
 
-        URI location = UriComponentsBuilder.newInstance()
+        var target = UriComponentsBuilder.newInstance()
                 .scheme("http")
                 .host(leader.host())
                 .port(leader.port())
-                .path("/cas")
-                .build()
-                .toUri();
+                .path(path);
+        URI location = key == null
+                ? target.build().toUri()
+                : target.queryParam("key", "{key}").encode().buildAndExpand(key).toUri();
         return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT).location(location).build();
     }
 
@@ -75,8 +90,15 @@ public class ClientService {
         return ResponseEntity.status(status).body(Map.of("error", code));
     }
 
-    public Optional<HashtablePostOutput> getQuery(String key) {
-        return stateMachine.get(key).map(value -> new HashtablePostOutput(key, value));
+    public ResponseEntity<?> getQuery(String key) {
+        if (!raftService.isLeader()) {
+            return redirectToLeader("/query", key);
+        }
+        var value = stateMachine.get(key);
+        if (value.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, "not_found");
+        }
+        return ResponseEntity.ok(new HashtablePostOutput(key, value.get()));
     }
 
     public List<HashtablePostOutput> showLog() {

@@ -21,8 +21,8 @@ public class ClientController {
     private final ClientService clientService;
 
     @PostMapping("/query")
-    public ResponseEntity<AddEntriesResponse> query(@RequestBody HashtablePostInput query) {
-        return write(List.of(query));
+    public ResponseEntity<?> query(@RequestBody HashtablePostInput query) {
+        return clientService.put(query);
     }
 
     @PostMapping("/add_entries")
@@ -36,12 +36,12 @@ public class ClientController {
     }
 
     @GetMapping("/query")
-    public ResponseEntity<HashtablePostOutput> query(@RequestParam String key)
+    public ResponseEntity<?> query(@RequestParam String key)
             throws MissingServletRequestParameterException {
         if (key.isEmpty()) {
             throw new MissingServletRequestParameterException("key", "String");
         }
-        return ResponseEntity.of(clientService.getQuery(key));
+        return clientService.getQuery(key);
     }
 
     @GetMapping("/log")
