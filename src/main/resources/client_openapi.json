@@ -71,6 +71,143 @@
         }
       }
     },
+    "/cas": {
+      "post": {
+        "tags": [
+          "KV"
+        ],
+        "summary": "Сравнить и заменить",
+        "description": "Сравнение и замена атомарны. expected и new обязательны. Отсутствующий ключ не создаётся. expected=null соответствует только сохранённому null. Порядок полей объекта не важен, порядок элементов массива важен; логические значения отличаются от чисел.",
+        "operationId": "cas_cas_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HashtableCASInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HashtableWriteOutput"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Запрос не выполнен этим узлом. Повторите тот же метод и тело по Location.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Применение не подтверждено (entry_lost). Не считайте операцию успешной.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "entry_lost"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "leader_unknown: запрос не принят; apply_timeout: результат неизвестен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "apply_timeout"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ключ отсутствует. Это не JSON null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "expected не совпало; значение не изменено.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ]
+                },
+                "example": {
+                  "error": "mismatch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/add_entries": {
       "post": {
         "summary": "Добавить пакет команд",
@@ -187,6 +324,42 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HashtableCASInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "new": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "expected",
+          "new"
+        ],
+        "title": "HashtableCASInput"
+      },
+      "HashtableWriteOutput": {
+        "properties": {
+          "leader_log_index": {
+            "type": "integer",
+            "title": "Leader Log Index",
+            "description": "Индекс применённой операции. Не является дедлайном аренды или токеном для защиты внешнего ресурса."
+          }
+        },
+        "type": "object",
+        "required": [
+          "leader_log_index"
+        ],
+        "title": "HashtableWriteOutput"
+      },
+      "JsonValue": {},
       "HashtablePostInput": {
         "properties": {
           "key": {

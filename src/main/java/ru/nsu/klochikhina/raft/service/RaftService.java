@@ -14,6 +14,7 @@ import ru.nsu.klochikhina.raft.model.NodeStatus;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -57,6 +58,16 @@ public class RaftService {
         }
     }
 
+    Optional<NodeInfo> knownLeader() {
+        synchronized (raftNode) {
+            Integer leaderId = raftNode.getLeaderId();
+            return raftNode.getClusterProperties().getNodes().stream()
+                    .filter(node -> leaderId != null && node.id() == leaderId
+                            && node.id() != raftNode.getConfig().getNodeId())
+                    .findFirst();
+        }
+    }
+
     public RequestVoteResponse vote(RequestVote requestVote) {
         synchronized (raftNode) {
             long currentTerm = raftNode.getCurrentTerm().get();
@@ -96,6 +107,7 @@ public class RaftService {
                 raftNode.becomeFollower(appendEntries.term());
             }
 
+            raftNode.setLeaderId(appendEntries.leaderId());
             raftNode.resetElectionTimer();
 
             int prevLogIndex = appendEntries.prevLogIndex();
@@ -177,6 +189,14 @@ public class RaftService {
     }
 
     public AddEntriesResponse addEntries(List<? extends Command> entries) {
+        return addEntries(entries, HttpStatus.CONFLICT);
+    }
+
+    AddEntriesResponse submitCommand(Command command) {
+        return addEntries(List.of(command), HttpStatus.TEMPORARY_REDIRECT);
+    }
+
+    private AddEntriesResponse addEntries(List<? extends Command> entries, HttpStatus candidateStatus) {
         if (entries == null || entries.isEmpty() || entries.stream().anyMatch(Objects::isNull)) {
             return new AddEntriesResponse(HttpStatus.BAD_REQUEST, false, false, List.of());
         }
@@ -190,7 +210,7 @@ public class RaftService {
                 return new AddEntriesResponse(HttpStatus.TEMPORARY_REDIRECT, false, false, List.of());
             }
             if (raftNode.getStatus() != NodeStatus.LEADER) {
-                return new AddEntriesResponse(HttpStatus.CONFLICT, false, false, List.of());
+                return new AddEntriesResponse(candidateStatus, false, false, List.of());
             }
 
             requestTerm = raftNode.getCurrentTerm().get();

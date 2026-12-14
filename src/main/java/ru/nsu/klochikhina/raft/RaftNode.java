@@ -31,6 +31,7 @@ public class RaftNode {
     private volatile NodeStatus status;
     private final AtomicLong currentTerm = new AtomicLong(0L);
     private volatile Integer votedFor;
+    private Integer leaderId;
 
     private List<LogEntry> logEntries;
     private int commitIndex;
@@ -50,6 +51,7 @@ public class RaftNode {
         status = NodeStatus.FOLLOWER;
         currentTerm.set(0L);
         votedFor = null;
+        leaderId = null;
 
         logEntries = new ArrayList<>();
         commitIndex = 0;
@@ -68,6 +70,7 @@ public class RaftNode {
 
     public synchronized void becomeCandidate() {
         status = NodeStatus.CANDIDATE;
+        leaderId = null;
         long newTerm = currentTerm.incrementAndGet();
         votedFor = config.getNodeId();
         notifyAll();
@@ -85,6 +88,7 @@ public class RaftNode {
                 votedFor = null;
             }
             status = NodeStatus.FOLLOWER;
+            leaderId = null;
             notifyAll();
             log.info("[Node {}]: Became FOLLOWER for term {}", config.getNodeId(), term);
         }
@@ -112,6 +116,7 @@ public class RaftNode {
             matchIndex.put(node.id(), 0);
         }
 
+        leaderId = config.getNodeId();
         status = NodeStatus.LEADER;
         log.info("[Node {}]: Became LEADER for term {}", config.getNodeId(), currentTerm.get());
     }

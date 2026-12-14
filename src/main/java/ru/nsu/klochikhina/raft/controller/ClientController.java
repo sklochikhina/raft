@@ -7,6 +7,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.*;
 import ru.nsu.klochikhina.raft.dto.AddEntries;
 import ru.nsu.klochikhina.raft.dto.AddEntriesResponse;
+import ru.nsu.klochikhina.raft.dto.HashtableCasInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostInput;
 import ru.nsu.klochikhina.raft.dto.HashtablePostOutput;
 import ru.nsu.klochikhina.raft.service.ClientService;
@@ -27,6 +28,11 @@ public class ClientController {
     @PostMapping("/add_entries")
     public ResponseEntity<AddEntriesResponse> addEntries(@RequestBody AddEntries batch) {
         return write(batch.entries());
+    }
+
+    @PostMapping("/cas")
+    public ResponseEntity<?> compareAndSwap(@RequestBody HashtableCasInput request) {
+        return clientService.compareAndSwap(request);
     }
 
     @GetMapping("/query")

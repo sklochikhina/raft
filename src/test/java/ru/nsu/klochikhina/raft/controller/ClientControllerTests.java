@@ -9,11 +9,13 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import ru.nsu.klochikhina.raft.RaftNode;
 import ru.nsu.klochikhina.raft.dto.AppendEntries;
 import ru.nsu.klochikhina.raft.dto.AppendEntriesResponse;
+import ru.nsu.klochikhina.raft.model.CompareAndSwap;
 import ru.nsu.klochikhina.raft.model.LogEntry;
 import ru.nsu.klochikhina.raft.model.NodeStatus;
 import ru.nsu.klochikhina.raft.model.Put;
@@ -28,6 +30,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -164,6 +169,148 @@ class ClientControllerTests {
 
         read("catalog:bool_" + value).andExpect(status().isOk())
                 .andExpect(content().json(pair, STRICT));
+    }
+
+    @Test
+    void casDistinguishesStoredNullFromMissingKeyAndReturnsTheAppliedIndex() throws Exception {
+        setUpCluster(1);
+        electLeader(node);
+        String cas = """
+                {"key":"flag","expected":null,"new":true}
+                """;
+
+        postJson("/cas", cas).andExpect(status().isNotFound())
+                .andExpect(content().json("""
+                        {"error":"not_found"}
+                        """, STRICT));
+        read("flag").andExpect(status().isNotFound());
+
+        postJson("/query", """
+                {"key":"flag","value":null}
+                """).andExpect(status().isOk());
+        postJson("/cas", cas).andExpect(status().isOk())
+                .andExpect(content().json("""
+                        {"leader_log_index":4}
+                        """, STRICT));
+        assertInstanceOf(CompareAndSwap.class, node.getLogEntries().getLast().command());
+        assertEquals(4, node.getLastApplied());
+
+        postJson("/cas", """
+                {"key":"flag","expected":1,"new":false}
+                """).andExpect(status().isPreconditionFailed())
+                .andExpect(content().json("""
+                        {"error":"mismatch"}
+                        """, STRICT));
+        read("flag").andExpect(status().isOk()).andExpect(jsonPath("$.value").value(true));
+        assertEquals(5, node.getLastApplied());
+    }
+
+    @Test
+    void casComparesJsonObjectsAndNumbersByValueAndArraysInOrder() throws Exception {
+        setUpCluster(1);
+        electLeader(node);
+        postJson("/query", """
+                {"key":"settings","value":{"levels":[1,2],"enabled":true}}
+                """).andExpect(status().isOk());
+        postJson("/cas", """
+                {"key":"settings","expected":{"enabled":true,"levels":[2,1]},"new":null}
+                """).andExpect(status().isPreconditionFailed());
+        postJson("/cas", """
+                {"key":"settings","expected":{"enabled":true,"levels":[1.0,2.0]},"new":null}
+                """).andExpect(status().isOk());
+        read("settings").andExpect(status().isOk()).andExpect(content().json("""
+                {"key":"settings","value":null}
+                """, STRICT));
+    }
+
+    @Test
+    void concurrentCasRequestsCompareInRaftLogOrder() throws Exception {
+        electLeader(node);
+        node.getClusterProperties().setCommitTimeout(5000);
+        var replication = mock(ReplicationService.class);
+        var machine = new KeyValueStateMachine();
+        var application = new ApplyService(node, machine);
+        var raft = new RaftService(node, replication, application);
+        mvc = MockMvcBuilders.standaloneSetup(new ClientController(new ClientService(raft, machine)))
+                .setControllerAdvice(new ClientApiExceptionHandler())
+                .build();
+
+        doAnswer(_ -> {
+            node.setCommitIndex(2);
+            application.applyCommittedEntries();
+            return null;
+        }).when(replication).replicateLog();
+        postJson("/query", """
+                {"key":"owner","value":"free"}
+                """).andExpect(status().isOk());
+
+        CountDownLatch submitted = new CountDownLatch(2);
+        doAnswer(_ -> {
+            submitted.countDown();
+            return null;
+        }).when(replication).replicateLog();
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var alice = executor.submit(() -> postJson("/cas", """
+                    {"key":"owner","expected":"free","new":"alice"}
+                    """).andReturn());
+            var bob = executor.submit(() -> postJson("/cas", """
+                    {"key":"owner","expected":"free","new":"bob"}
+                    """).andReturn());
+            assertTrue(submitted.await(2, TimeUnit.SECONDS));
+            assertEquals(4, node.getLastLogIndex());
+            assertFalse(alice.isDone());
+            assertFalse(bob.isDone());
+            read("owner").andExpect(jsonPath("$.value").value("free"));
+
+            synchronized (node) {
+                node.setCommitIndex(4);
+                application.applyCommittedEntries();
+            }
+
+            MvcResult aliceResult = alice.get(2, TimeUnit.SECONDS);
+            MvcResult bobResult = bob.get(2, TimeUnit.SECONDS);
+            var winner = assertInstanceOf(CompareAndSwap.class, node.getLogEntries().get(2).command());
+            boolean aliceWon = winner.newValue().stringValue().equals("alice");
+            var success = (aliceWon ? aliceResult : bobResult).getResponse();
+            var mismatch = (aliceWon ? bobResult : aliceResult).getResponse();
+            assertEquals(200, success.getStatus());
+            assertEquals(json.readTree("{\"leader_log_index\":3}"), json.readTree(success.getContentAsByteArray()));
+            assertEquals(412, mismatch.getStatus());
+            assertEquals(json.readTree("{\"error\":\"mismatch\"}"), json.readTree(mismatch.getContentAsByteArray()));
+            read("owner").andExpect(jsonPath("$.value").value(winner.newValue().stringValue()));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"key\":\"a\",\"new\":null}", "{\"key\":\"a\",\"expected\":null}",
+            "{\"key\":1,\"expected\":null,\"new\":null}"})
+    void casValidatesRequiredFieldsBeforeAppending(String body) throws Exception {
+        electLeader(node);
+        postJson("/cas", body).andExpect(status().is(422))
+                .andExpect(jsonPath("$.detail[0].loc[0]").value("body"));
+        assertEquals(1, node.getLastLogIndex());
+        verifyNoInteractions(network);
+    }
+
+    @Test
+    void followerRedirectsCasOnlyWhenItKnowsTheLeader() throws Exception {
+        String cas = """
+                {"key":"flag","expected":null,"new":true}
+                """;
+        postJson("/cas", cas).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("leader_unknown"));
+        postJson("/raft/append_entries", """
+                {"term":2,"leaderId":2,"prevLogIndex":0,"prevLogTerm":0,"entries":[],"leaderCommit":0}
+                """).andExpect(jsonPath("$.success").value(true));
+        postJson("/cas", cas).andExpect(status().isTemporaryRedirect())
+                .andExpect(header().string(HttpHeaders.LOCATION, "http://localhost:8082/cas"));
+        assertTrue(node.getLogEntries().isEmpty());
+
+        node.becomeCandidate();
+        postJson("/cas", cas).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("leader_unknown"));
+        verifyNoInteractions(network);
     }
 
     @ParameterizedTest
