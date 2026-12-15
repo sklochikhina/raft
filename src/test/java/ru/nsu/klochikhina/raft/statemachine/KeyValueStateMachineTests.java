@@ -40,7 +40,7 @@ class KeyValueStateMachineTests {
     void renewingAnActiveLeaseUpdatesItsDeadlineAndTheExpiredTokenCannotReturn() {
         var machine = new KeyValueStateMachine();
         assertEquals("acquired", lock(machine, 1, "alice", 10, 1, 0));
-        assertEquals("acquired", lock(machine, 2, "alice", 20, 1, 8));
+        assertEquals("renewed", lock(machine, 2, "alice", 20, 1, 8));
         assertEquals("lease_held", lock(machine, 3, "bob", 10, 1, 27));
         assertEquals("owner_retired", lock(machine, 4, "alice", 20, 1, 28));
         assertEquals("acquired", lock(machine, 5, "bob", 10, 1, 29));

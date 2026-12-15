@@ -82,7 +82,7 @@ public class ClientService {
     private ResponseEntity<?> leaseResult(CommandResult result) {
         String outcome = result.result().stringValue();
         return switch (outcome) {
-            case "acquired", "released" -> appliedWrite(result);
+            case "acquired", "renewed", "released" -> appliedWrite(result);
             case "lease_held", "owner_retired", "lease_changed" -> error(HttpStatus.PRECONDITION_FAILED, outcome);
             default -> throw new IllegalStateException("Unexpected lease result: " + result.result());
         };

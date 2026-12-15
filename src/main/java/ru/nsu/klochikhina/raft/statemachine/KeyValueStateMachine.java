@@ -57,7 +57,7 @@ public class KeyValueStateMachine implements StateMachine {
         }
 
         leases.put(key, new Lease(request, version));
-        return StringNode.valueOf("acquired");
+        return StringNode.valueOf(current == null ? "acquired" : "renewed");
     }
 
     private JsonNode applyReleaseLease(ReleaseLease request, long term) {
